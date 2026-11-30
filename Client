@@ -169,7 +169,6 @@ local StatsA = game:GetService("Stats")
 local CVersion = 3.6
 local CExecutor = "Unknown Executor/Client Script"
 local Platform = "Unknown"
-local Language = LocalizationService.RobloxLocaleId
 local LatestVersion = "Unknown"
 local VersionFile = "https://raw.githubusercontent.com/Roomy91827/CommandPrompt/refs/heads/main/Version"
 CommandPromptGUI:SetAttribute("Version", CVersion)
