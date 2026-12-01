@@ -106,6 +106,16 @@ Named arguments can be supplied in a different order:
 SetWalkspeed Toggle=true Value=32
 ```
 
+You can use # for Player types, which finds the nearest player.
+You can use ? for Player types, which finds a completly random player.
+
+```text
+Follow # true
+```
+```text
+Follow ? true
+```
+
 Do not supply the same argument more than once. All required arguments must be provided. Player arguments are resolved from the players currently in the server; use the player name expected by the command.
 
 Common argument types:
