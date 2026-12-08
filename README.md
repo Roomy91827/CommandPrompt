@@ -2,7 +2,7 @@
 
 CommandPrompt is a Roblox command-line-style interface for running client-side commands related to players, character movement, the camera, workspace visuals, and client diagnostics.
 
-**Current version:** 3.7
+**Current version:** 4
 **Author:** Roomy  
 **License:** MIT
 
@@ -34,7 +34,7 @@ CommandPrompt is a Roblox command-line-style interface for running client-side c
 | `CommandPrompt` | Entry-point loader. Downloads and runs the GUI and client scripts. |
 | `PowershellGUI` | Builds the PowerShell-styled ScreenGui and its UI elements. |
 | `Client` | Contains the command framework, command definitions, and behavior. |
-| `Version` | Current release version (`3.7`). |
+| `Version` | Current release version (`4`). |
 | `LICENSE` | MIT License. |
 
 ## Installation
@@ -226,7 +226,7 @@ The project is provided as-is, without a guarantee that every command will work 
 
 ## Version
 
-The current version is **3.7**, matching the `Version` file and the `CVersion` value in `Client`.
+The current version is **4**, matching the `Version` file and the `CVersion` value in `Client`.
 
 ## License
 
