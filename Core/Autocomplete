@@ -1,0 +1,726 @@
+-- Modules.Autocomplete
+-- Autocomplete for the prompt. Returns function(Ctx) -> API.
+--
+--   Keyboard : grey "ghost" text after the cursor. Tab or Right Arrow accepts it (these keys and the
+--              Up/Down ones can be changed in Settings, see Modules.Keybinds),
+--              Up/Down (or Shift+Tab) cycles through the other matches.
+--   Touch    : a row of tappable suggestion chips above the prompt. Tap one to accept it.
+--   Gamepad  : same chips (selectable), plus R1 = accept, L1 = next suggestion.
+--
+-- Suggestions come from the loaded commands (names + aliases), the argument being typed
+-- (players, true/false, fixed values, Name= for named arguments) and recent history.
+-- Set the attribute ShowSuggestionChips (true/false) on the PowerShell ScreenGui to force
+-- the chips on or off regardless of the input device.
+
+return function(Ctx)
+	local CommandPromptGUI = Ctx.CommandPromptGUI
+	local MainFrame = Ctx.MainFrame
+	local CommandFrame = Ctx.CommandFrame
+	local FeedScrollingFrame = Ctx.FeedScrollingFrame
+	local InputTextbox = Ctx.InputTextbox
+	local CommandData = Ctx.CommandData
+	local Aliases = Ctx.Aliases
+	local Players = Ctx.Players
+	local UserInputService = Ctx.UserInputService
+
+	-- Keys come from Modules.Keybinds (changeable in Settings); the defaults are only a fallback
+	local Binds = Ctx.Keybinds
+
+	local DefaultKeys = {
+		AcceptSuggestion = Enum.KeyCode.Tab,
+		AcceptSuggestionAlt = Enum.KeyCode.Right,
+		NextSuggestion = Enum.KeyCode.Down,
+		PrevSuggestion = Enum.KeyCode.Up,
+	}
+
+	local function IsBind(Id, Key)
+		if Binds then
+			return Binds.Matches(Id, Key)
+		end
+
+		if typeof(Key) == "Instance" then
+			Key = Key.KeyCode
+		end
+
+		return Key == DefaultKeys[Id]
+	end
+
+	local MaxSuggestions = 12
+	local MaxHistory = 50
+
+	local GhostColor = Color3.fromRGB(120, 120, 130)
+	local HintColor = Color3.fromRGB(88, 88, 98)
+	local ChipColor = Color3.fromRGB(38, 38, 44)
+	local ChipSelectedColor = Color3.fromRGB(52, 78, 118)
+	local ChipTextColor = Color3.fromRGB(238, 237, 240)
+	local AccentColor = Color3.fromRGB(120, 160, 220)
+
+	local History = {}
+	local Candidates = {}
+	local Selected = 1
+	local Hint = nil
+	local LastAccept = 0
+	local LastBuiltText = nil
+	local Enabled = true
+	local Connections = {}
+
+	local Accept
+
+	-- Ghost text: sits on top of the textbox. The text you already typed is drawn as spaces
+	-- (the font is monospace), so only the suggested remainder is visible.
+	local Ghost = Instance.new("TextLabel")
+	Ghost.Name = "GhostLabel"
+	Ghost.BackgroundTransparency = 1
+	Ghost.BorderSizePixel = 0
+	Ghost.Active = false
+	Ghost.RichText = false
+	Ghost.TextWrapped = false
+	Ghost.ClipsDescendants = true
+	Ghost.TextXAlignment = Enum.TextXAlignment.Left
+	Ghost.TextYAlignment = Enum.TextYAlignment.Center
+	Ghost.TextColor3 = GhostColor
+	Ghost.Text = ""
+	Ghost.Visible = false
+	Ghost.ZIndex = InputTextbox.ZIndex
+	Ghost.Parent = CommandFrame
+
+	local function SyncGhost()
+		Ghost.Position = InputTextbox.Position
+		Ghost.Size = InputTextbox.Size
+		Ghost.TextSize = InputTextbox.TextSize
+		Ghost.FontFace = InputTextbox.FontFace
+	end
+
+	SyncGhost()
+
+	-- Suggestion chips (touch / gamepad): a horizontal strip in the feed, just above the prompt row
+	local Chips = Instance.new("ScrollingFrame")
+	Chips.Name = "Suggestions"
+	Chips.BackgroundTransparency = 1
+	Chips.BorderSizePixel = 0
+	Chips.Size = UDim2.new(1, 0, 0, 0)
+	Chips.Visible = false
+	Chips.ScrollingDirection = Enum.ScrollingDirection.X
+	Chips.AutomaticCanvasSize = Enum.AutomaticSize.X
+	Chips.CanvasSize = UDim2.new()
+	Chips.ScrollBarThickness = 0
+	Chips.ClipsDescendants = true
+	Chips.Selectable = false
+	Chips.LayoutOrder = CommandFrame.LayoutOrder - 1
+	Chips.Parent = FeedScrollingFrame
+
+	local ChipLayout = Instance.new("UIListLayout")
+	ChipLayout.FillDirection = Enum.FillDirection.Horizontal
+	ChipLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	ChipLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	ChipLayout.Padding = UDim.new(0, 6)
+	ChipLayout.Parent = Chips
+
+	-- The prompt row's LayoutOrder moves every time output is added; keep the chips right above it
+	local function SyncChipOrder()
+		Chips.LayoutOrder = CommandFrame.LayoutOrder - 1
+	end
+
+	table.insert(Connections, CommandFrame:GetPropertyChangedSignal("LayoutOrder"):Connect(SyncChipOrder))
+
+	local function ChipsWanted()
+		local Override = CommandPromptGUI:GetAttribute("ShowSuggestionChips")
+		if typeof(Override) == "boolean" then
+			return Override
+		end
+
+		local Preferred = UserInputService.PreferredInput
+		return Preferred == Enum.PreferredInput.Touch or Preferred == Enum.PreferredInput.Gamepad
+	end
+
+	-- Matching ---------------------------------------------------------------
+	local function StartsWith(Value, Prefix)
+		return string.lower(string.sub(Value, 1, #Prefix)) == string.lower(Prefix)
+	end
+
+	local function FindCommand(Name)
+		local Lower = string.lower(Name)
+
+		for CommandName, Command in pairs(CommandData) do
+			if string.lower(CommandName) == Lower then
+				return Command
+			end
+
+			for _, Alias in ipairs(Command.Alias or {}) do
+				if string.lower(Alias) == Lower then
+					return Command
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local function GetValues(Arg)
+		local Values = {}
+
+		if Arg.Type == "Player" then
+			for _, Other in ipairs(Players:GetPlayers()) do
+				table.insert(Values, Other.Name)
+			end
+
+			table.sort(Values, function(A, B)
+				return string.lower(A) < string.lower(B)
+			end)
+
+		elseif Arg.Type == "Boolean" then
+			Values = { "true", "false" }
+
+		else
+			for _, Value in ipairs(Arg.Values or {}) do
+				table.insert(Values, tostring(Value))
+			end
+		end
+
+		return Values
+	end
+
+	local function AddCandidate(List, Seen, Label, Result, Suffix)
+		if Seen[Result] then
+			return
+		end
+
+		Seen[Result] = true
+		table.insert(List, { Label = Label, Result = Result, Suffix = Suffix })
+	end
+
+	-- Returns the candidate list (best first) and, when there is nothing to complete, a hint
+	-- describing the arguments still expected.
+	local function Build(Text)
+		local List, Seen = {}, {}
+		local NewHint = nil
+
+		local Trimmed = string.gsub(Text, "^%s+", "")
+		if Trimmed == "" then
+			return List, NewHint
+		end
+
+		-- Only the part after the last chain operator (; && ||) is being completed
+		local Segment = Aliases and Aliases.LastSegment(Trimmed) or Trimmed
+		Segment = string.gsub(Segment, "^%s+", "")
+
+		-- Words are split on spaces, but spaces inside "double quotes" stay part of the word
+		local Tokens = {}
+		local Current = nil
+		local InQuote = false
+		local Index = 1
+
+		while Index <= #Segment do
+			local Char = string.sub(Segment, Index, Index)
+
+			if InQuote then
+				if Char == "\\" then
+					local Next = string.sub(Segment, Index + 1, Index + 1)
+
+					if Next == "\"" or Next == "\\" then
+						Char ..= Next
+						Index += 1
+					end
+				elseif Char == "\"" then
+					InQuote = false
+				end
+
+				Current ..= Char
+
+			elseif Char == "\"" then
+				InQuote = true
+				Current = (Current or "") .. Char
+
+			elseif string.match(Char, "%s") then
+				if Current then
+					table.insert(Tokens, Current)
+					Current = nil
+				end
+
+			else
+				Current = (Current or "") .. Char
+			end
+
+			Index += 1
+		end
+
+		if Current then
+			table.insert(Tokens, Current)
+		end
+
+		-- A space inside an open quote is still part of the value being typed
+		local Trailing = not InQuote and string.find(Text, "%s$") ~= nil
+
+		if #Tokens == 1 and not Trailing then
+			-- Still typing the command name
+			local Partial = Tokens[1]
+			local Base = string.sub(Text, 1, #Text - #Partial)
+			local Words = {}
+
+			for CommandName, Command in pairs(CommandData) do
+				if not Command.Hidden then
+					local WithArgs = #(Command.Args or {}) > 0
+
+					table.insert(Words, { Word = CommandName, Rank = 0, WithArgs = WithArgs })
+
+					for _, Alias in ipairs(Command.Alias or {}) do
+						table.insert(Words, { Word = Alias, Rank = 1, WithArgs = WithArgs })
+					end
+				end
+			end
+
+			-- Your own aliases (Modules.Aliases)
+			if Aliases then
+				for _, AliasName in ipairs(Aliases.GetNames()) do
+					local Body = Aliases.Get(AliasName) or ""
+
+					table.insert(Words, {
+						Word = AliasName,
+						Rank = 2,
+						WithArgs = string.find(Body, "$", 1, true) ~= nil,
+					})
+				end
+			end
+
+			table.sort(Words, function(A, B)
+				if A.Rank ~= B.Rank then
+					return A.Rank < B.Rank
+				end
+
+				if #A.Word ~= #B.Word then
+					return #A.Word < #B.Word
+				end
+
+				return string.lower(A.Word) < string.lower(B.Word)
+			end)
+
+			for _, Entry in ipairs(Words) do
+				if StartsWith(Entry.Word, Partial) then
+					local Exact = string.lower(Entry.Word) == string.lower(Partial)
+					local Tail = Entry.WithArgs and " " or ""
+
+					-- A finished command with no arguments has nothing left to add
+					if not Exact or Entry.WithArgs then
+						AddCandidate(
+							List, Seen,
+							Entry.Word,
+							Base .. Entry.Word .. Tail,
+							string.sub(Entry.Word, #Partial + 1) .. Tail
+						)
+					end
+				end
+			end
+
+		elseif #Tokens == 0 then
+			-- Right after a chain operator: nothing to complete yet
+
+		else
+			-- Command is typed; complete the argument being typed
+			local Command = FindCommand(Tokens[1])
+			local Args = Command and Command.Args or {}
+
+			if Command and #Args > 0 then
+				local ArgIndex, Partial, Base
+
+				if Trailing then
+					ArgIndex, Partial, Base = #Tokens, "", Text
+				else
+					ArgIndex = #Tokens - 1
+					Partial = Tokens[#Tokens]
+					Base = string.sub(Text, 1, #Text - #Partial)
+				end
+
+				local Arg = Args[ArgIndex]
+				local ValuePrefix = ""
+				local ValuePartial = Partial
+				local MoreArgs = ArgIndex < #Args
+
+				-- Name=value form
+				local NamedArg, NamedValue = string.match(Partial, "^([^=]+)=(.*)$")
+				if NamedArg then
+					Arg = nil
+
+					for _, Info in ipairs(Args) do
+						if Info.Name == NamedArg then
+							Arg = Info
+							break
+						end
+					end
+
+					ValuePrefix = NamedArg .. "="
+					ValuePartial = NamedValue
+					MoreArgs = #Args > 1
+				end
+
+				if Arg then
+					local Tail = MoreArgs and " " or ""
+
+					for _, Value in ipairs(GetValues(Arg)) do
+						if StartsWith(Value, ValuePartial) then
+							local Exact = string.lower(Value) == string.lower(ValuePartial)
+
+							if not Exact or MoreArgs then
+								AddCandidate(
+									List, Seen,
+									Value,
+									Base .. ValuePrefix .. Value .. Tail,
+									string.sub(Value, #ValuePartial + 1) .. Tail
+								)
+							end
+						end
+					end
+				end
+
+				-- Argument names (Name=)
+				if Partial ~= "" and not NamedArg then
+					for _, Info in ipairs(Args) do
+						if StartsWith(Info.Name, Partial)
+							and string.lower(Info.Name) ~= string.lower(Partial) then
+
+							AddCandidate(
+								List, Seen,
+								Info.Name .. "=",
+								Base .. Info.Name .. "=",
+								string.sub(Info.Name, #Partial + 1) .. "="
+							)
+						end
+					end
+				end
+
+				-- Hint: the arguments still expected, shown when the next word is empty
+				if Partial == "" and ArgIndex <= #Args then
+					local Parts = {}
+
+					for Index = ArgIndex, #Args do
+						table.insert(Parts, "<" .. Args[Index].Name .. ":" .. Args[Index].Type .. ">")
+					end
+
+					NewHint = table.concat(Parts, " ")
+				end
+			end
+		end
+
+		-- History: earlier lines that start with exactly what is typed
+		for _, Line in ipairs(History) do
+			if #Line > #Trimmed and StartsWith(Line, Trimmed) then
+				AddCandidate(List, Seen, Line, Line, string.sub(Line, #Trimmed + 1))
+			end
+		end
+
+		for Index = #List, MaxSuggestions + 1, -1 do
+			table.remove(List, Index)
+		end
+
+		if #List > 0 then
+			NewHint = nil
+		end
+
+		return List, NewHint
+	end
+
+	-- Rendering --------------------------------------------------------------
+	local function RenderGhost(Text)
+		local Candidate = Candidates[Selected]
+		local Suffix, Color
+
+		if Candidate and Candidate.Suffix ~= "" then
+			Suffix, Color = Candidate.Suffix, GhostColor
+		elseif Hint then
+			Suffix, Color = Hint, HintColor
+		end
+
+		if not Suffix then
+			Ghost.Visible = false
+			return
+		end
+
+		Ghost.TextColor3 = Color
+		Ghost.Text = string.rep(" ", utf8.len(Text) or #Text) .. Suffix
+		Ghost.Visible = true
+	end
+
+	local function RenderChips()
+		for _, Child in ipairs(Chips:GetChildren()) do
+			if Child:IsA("GuiButton") then
+				Child:Destroy()
+			end
+		end
+
+		if #Candidates == 0 or not MainFrame.Visible or not ChipsWanted() then
+			Chips.Visible = false
+			Chips.Size = UDim2.new(1, 0, 0, 0)
+			return
+		end
+
+		local TextSize = math.clamp(InputTextbox.TextSize, 12, 22)
+		local Height = math.max(32, math.ceil(TextSize * 2))
+
+		Chips.Size = UDim2.new(1, 0, 0, Height)
+		Chips.Visible = true
+
+		for Index, Candidate in ipairs(Candidates) do
+			local Chip = Instance.new("TextButton")
+			Chip.Name = "Chip" .. Index
+			Chip.LayoutOrder = Index
+			Chip.AutomaticSize = Enum.AutomaticSize.X
+			Chip.Size = UDim2.new(0, 0, 1, -4)
+			Chip.BackgroundColor3 = Index == Selected and ChipSelectedColor or ChipColor
+			Chip.BorderSizePixel = 0
+			Chip.AutoButtonColor = true
+			Chip.FontFace = InputTextbox.FontFace
+			Chip.TextSize = TextSize
+			Chip.TextColor3 = ChipTextColor
+			Chip.TextWrapped = false
+
+			local Label = Candidate.Label
+			if utf8.len(Label) and utf8.len(Label) > 36 then
+				Label = string.sub(Label, 1, utf8.offset(Label, 36) - 1) .. "…"
+			end
+			Chip.Text = Label
+
+			local Corner = Instance.new("UICorner")
+			Corner.CornerRadius = UDim.new(0, 6)
+			Corner.Parent = Chip
+
+			local Padding = Instance.new("UIPadding")
+			Padding.PaddingLeft = UDim.new(0, 10)
+			Padding.PaddingRight = UDim.new(0, 10)
+			Padding.Parent = Chip
+
+			local Stroke = Instance.new("UIStroke")
+			Stroke.Color = AccentColor
+			Stroke.Thickness = 1
+			Stroke.Transparency = Index == Selected and 0 or 0.7
+			Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			Stroke.Parent = Chip
+
+			Chip.Activated:Connect(function()
+				Accept(Index, true)
+			end)
+
+			Chip.Parent = Chips
+		end
+	end
+
+	local function IsCursorAtEnd()
+		local Position = InputTextbox.CursorPosition
+		return Position <= 0 or Position > #InputTextbox.Text
+	end
+
+	local function Refresh()
+		local Text = InputTextbox.Text
+
+		LastBuiltText = Text
+
+		if Enabled and InputTextbox.Visible and IsCursorAtEnd() then
+			Candidates, Hint = Build(Text)
+
+			if Selected > #Candidates then
+				Selected = 1
+			end
+		else
+			Candidates, Hint = {}, nil
+		end
+
+		RenderGhost(Text)
+		RenderChips()
+	end
+
+	-- Actions ----------------------------------------------------------------
+	Accept = function(Index, FromChip)
+		local Candidate = Candidates[Index or Selected]
+
+		if not Candidate then
+			return false
+		end
+
+		LastAccept = os.clock()
+
+		local Result = Candidate.Result
+		InputTextbox.Text = Result
+		InputTextbox.CursorPosition = #Result + 1
+
+		if FromChip then
+			-- Tapping a chip takes focus away from the textbox; give it back so typing can continue
+			task.defer(function()
+				if InputTextbox.Parent and InputTextbox.Visible then
+					InputTextbox:CaptureFocus()
+					InputTextbox.CursorPosition = #InputTextbox.Text + 1
+				end
+			end)
+		end
+
+		return true
+	end
+
+	local function Cycle(Step)
+		if #Candidates < 2 then
+			return false
+		end
+
+		Selected = ((Selected - 1 + Step) % #Candidates) + 1
+
+		RenderGhost(InputTextbox.Text)
+		RenderChips()
+
+		return true
+	end
+
+	local function Record(Text)
+		Text = string.gsub(Text, "^%s+", "")
+		Text = string.gsub(Text, "%s+$", "")
+
+		if Text == "" then
+			return
+		end
+
+		for Index = #History, 1, -1 do
+			if History[Index] == Text then
+				table.remove(History, Index)
+			end
+		end
+
+		table.insert(History, 1, Text)
+
+		for Index = #History, MaxHistory + 1, -1 do
+			table.remove(History, Index)
+		end
+	end
+
+	-- Events -----------------------------------------------------------------
+	table.insert(Connections, InputTextbox:GetPropertyChangedSignal("Text"):Connect(function()
+		local Text = InputTextbox.Text
+
+		-- A single-line textbox can insert a literal tab when Tab is pressed: swallow it and complete
+		if string.find(Text, "\t", 1, true) then
+			local Clean = string.gsub(Text, "\t", "")
+			InputTextbox.Text = Clean
+			InputTextbox.CursorPosition = #Clean + 1
+
+			-- Normally the suggestions already match what was typed; rebuild if they somehow don't
+			if Clean ~= LastBuiltText then
+				Selected = 1
+				Refresh()
+			end
+
+			-- The tab character only completes when Tab is one of the accept keys
+			if os.clock() - LastAccept > 0.15
+				and (IsBind("AcceptSuggestion", Enum.KeyCode.Tab) or IsBind("AcceptSuggestionAlt", Enum.KeyCode.Tab)) then
+				Accept()
+			end
+
+			return
+		end
+
+		Selected = 1
+		Refresh()
+	end))
+
+	table.insert(Connections, InputTextbox:GetPropertyChangedSignal("CursorPosition"):Connect(Refresh))
+	table.insert(Connections, InputTextbox:GetPropertyChangedSignal("Visible"):Connect(Refresh))
+	table.insert(Connections, MainFrame:GetPropertyChangedSignal("Visible"):Connect(Refresh))
+
+	for _, Property in ipairs({ "Position", "Size", "TextSize", "FontFace" }) do
+		table.insert(Connections, InputTextbox:GetPropertyChangedSignal(Property):Connect(function()
+			SyncGhost()
+			if Property == "TextSize" then
+				RenderChips()
+			end
+		end))
+	end
+
+	table.insert(Connections, UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(Refresh))
+	table.insert(Connections, CommandPromptGUI:GetAttributeChangedSignal("ShowSuggestionChips"):Connect(Refresh))
+
+	table.insert(Connections, Players.PlayerAdded:Connect(function()
+		task.defer(Refresh)
+	end))
+
+	table.insert(Connections, Players.PlayerRemoving:Connect(function()
+		task.defer(Refresh)
+	end))
+
+	table.insert(Connections, UserInputService.InputBegan:Connect(function(Input)
+		if not MainFrame.Visible then
+			return
+		end
+
+		local Key = Input
+		local IsPad = string.find(Input.UserInputType.Name, "^Gamepad") ~= nil
+		local Focused = InputTextbox:IsFocused()
+
+		if IsPad then
+			-- Gamepad: no keyboard focus needed, the suggestion chips are selectable
+			if IsBind("AcceptSuggestion", Key) then
+				Accept()
+
+			elseif IsBind("NextSuggestion", Key) then
+				Cycle(1)
+			end
+
+		elseif IsBind("AcceptSuggestion", Key) then
+			if Focused then
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+					or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
+					Cycle(-1)
+				elseif os.clock() - LastAccept > 0.15 then
+					Accept()
+				end
+			end
+
+		elseif IsBind("AcceptSuggestionAlt", Key) then
+			if Focused and IsCursorAtEnd() and Candidates[Selected] then
+				Accept()
+			end
+
+		elseif IsBind("NextSuggestion", Key) or IsBind("PrevSuggestion", Key) then
+			if Focused and #Candidates > 1 then
+				Cycle(IsBind("NextSuggestion", Key) and 1 or -1)
+
+				-- Up/Down can move the caret; put it back at the end
+				task.defer(function()
+					if InputTextbox:IsFocused() then
+						InputTextbox.CursorPosition = #InputTextbox.Text + 1
+					end
+				end)
+			end
+
+		end
+	end))
+
+	-- Settings toggle: when off, nothing is suggested (no ghost text, no chips, Tab does nothing)
+	local function SetEnabled(Value)
+		Enabled = Value == true
+		Selected = 1
+		Refresh()
+	end
+
+	local function IsEnabled()
+		return Enabled
+	end
+
+	local function Destroy()
+		for _, Connection in ipairs(Connections) do
+			Connection:Disconnect()
+		end
+
+		table.clear(Connections)
+
+		Ghost:Destroy()
+		Chips:Destroy()
+	end
+
+	table.insert(Connections, CommandPromptGUI.Destroying:Connect(Destroy))
+
+	Refresh()
+
+	return {
+		Record = Record,
+		Refresh = Refresh,
+		Accept = Accept,
+		Cycle = Cycle,
+		SetEnabled = SetEnabled,
+		IsEnabled = IsEnabled,
+		Destroy = Destroy,
+	}
+end

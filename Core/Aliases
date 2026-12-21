@@ -1,0 +1,262 @@
+-- Modules.Aliases
+-- Command chaining and user-defined aliases. Returns function(Ctx) -> Aliases.
+--
+-- Chaining (Client splits every line you type with this):
+--   a ; b     run a, then b
+--   a && b    run b only if a worked
+--   a || b    run b only if a failed
+-- Operators inside "double quotes" are plain text.
+--
+-- Aliases are saved by Modules.Settings under the key "Aliases" as { [name] = "commands" }.
+-- The body is any command line (it can chain too). Values typed after the alias go into the
+-- placeholders $1 $2 ... $9 ($* is all of them, $$ is a literal $). With no placeholder in the body
+-- they are added to the end of it. An alias can't reuse the name of a command.
+--
+-- API:
+--   Aliases.Split(Text)             -> { { Text = ..., Op = ... }, ... } | nil, Reason   (Op is the operator before the part)
+--   Aliases.LastSegment(Text)       the text after the last chain operator (used by Autocomplete)
+--   Aliases.Set(Name, Body)         -> true | false, Reason
+--   Aliases.Remove(Name)            -> true when it existed
+--   Aliases.Get(Name)               body or nil
+--   Aliases.GetNames()              sorted names
+--   Aliases.Expand(Name, RawArgs)   -> body | nil (not an alias) | nil, Reason (wrong number of values)
+--   Aliases.Clear()
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Settings = Ctx.Settings
+
+	local SettingsKey = "Aliases"
+
+	local Aliases = {}
+	local Store = {}
+
+	-- Saved aliases ------------------------------------------------------------
+	local Saved = Settings.Get(SettingsKey, {})
+
+	if type(Saved) == "table" then
+		for Name, Body in pairs(Saved) do
+			if type(Name) == "string" and type(Body) == "string" then
+				Store[string.lower(Name)] = Body
+			end
+		end
+	end
+
+	local function Save()
+		if next(Store) == nil then
+			Settings.Delete(SettingsKey)
+		else
+			Settings.Set(SettingsKey, table.clone(Store))
+		end
+	end
+
+	local function Trim(Text)
+		Text = string.gsub(Text, "^%s+", "")
+		Text = string.gsub(Text, "%s+$", "")
+
+		return Text
+	end
+
+	local function IsCommand(Name)
+		local Lower = string.lower(Name)
+
+		for CommandName, Command in pairs(CommandData) do
+			if string.lower(CommandName) == Lower then
+				return true
+			end
+
+			for _, Alias in ipairs(Command.Alias or {}) do
+				if string.lower(Alias) == Lower then
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	-- Chaining -------------------------------------------------------------------
+	-- Calls OnOperator(Op, From, To) for every ; && || that is not inside "quotes"
+	local function Scan(Text, OnOperator)
+		local InQuote = false
+		local Index = 1
+		local Length = #Text
+
+		while Index <= Length do
+			local Char = string.sub(Text, Index, Index)
+
+			if InQuote then
+				if Char == "\\" then
+					local Next = string.sub(Text, Index + 1, Index + 1)
+
+					if Next == "\"" or Next == "\\" then
+						Index += 1
+					end
+				elseif Char == "\"" then
+					InQuote = false
+				end
+
+			elseif Char == "\"" then
+				InQuote = true
+
+			elseif Char == ";" then
+				OnOperator(";", Index, Index)
+
+			elseif (Char == "&" or Char == "|") and string.sub(Text, Index + 1, Index + 1) == Char then
+				OnOperator(Char .. Char, Index, Index + 1)
+				Index += 1
+			end
+
+			Index += 1
+		end
+	end
+
+	function Aliases.Split(Text)
+		local Raw = {}
+		local Start = 1
+		local PendingOp = nil
+
+		Scan(Text, function(Op, From, To)
+			table.insert(Raw, { Text = Trim(string.sub(Text, Start, From - 1)), Op = PendingOp })
+			PendingOp = Op
+			Start = To + 1
+		end)
+
+		table.insert(Raw, { Text = Trim(string.sub(Text, Start)), Op = PendingOp })
+
+		local Segments = {}
+
+		for Index, Part in ipairs(Raw) do
+			if Part.Text == "" then
+				local After = Raw[Index + 1] and Raw[Index + 1].Op
+
+				-- A stray ; is harmless, but && and || need a command on both sides
+				if Part.Op == "&&" or Part.Op == "||" then
+					return nil, "Nothing to run after '" .. Part.Op .. "'."
+				elseif After == "&&" or After == "||" then
+					return nil, "Nothing to run before '" .. After .. "'."
+				end
+			else
+				table.insert(Segments, Part)
+			end
+		end
+
+		return Segments
+	end
+
+	function Aliases.LastSegment(Text)
+		local Start = 1
+
+		Scan(Text, function(_, _, To)
+			Start = To + 1
+		end)
+
+		return string.sub(Text, Start)
+	end
+
+	-- Aliases --------------------------------------------------------------------
+	function Aliases.Set(Name, Body)
+		Name = string.lower(Trim(tostring(Name or "")))
+		Body = Trim(tostring(Body or ""))
+
+		if Name == "" or #Name > 32 or not string.match(Name, "^[%w_%-]+$") then
+			return false, "Alias names are 1-32 letters, numbers, - or _."
+		end
+
+		if IsCommand(Name) then
+			return false, "'" .. Name .. "' is already a command."
+		end
+
+		if Body == "" then
+			return false, "The alias has no commands. Put them in quotes: alias " .. Name .. " \"speed 50 true\""
+		end
+
+		Store[Name] = Body
+		Save()
+
+		return true
+	end
+
+	function Aliases.Remove(Name)
+		Name = string.lower(Trim(tostring(Name or "")))
+
+		if Store[Name] == nil then
+			return false
+		end
+
+		Store[Name] = nil
+		Save()
+
+		return true
+	end
+
+	function Aliases.Get(Name)
+		return Store[string.lower(Name)]
+	end
+
+	function Aliases.GetNames()
+		local Names = {}
+
+		for Name in pairs(Store) do
+			table.insert(Names, Name)
+		end
+
+		table.sort(Names)
+
+		return Names
+	end
+
+	function Aliases.Clear()
+		table.clear(Store)
+		Save()
+	end
+
+	-- RawArgs are the words as typed (quotes kept), so a quoted value stays one value
+	function Aliases.Expand(Name, RawArgs)
+		local Lower = string.lower(Name)
+		local Body = Store[Lower]
+
+		-- Built-in commands always win over an alias of the same name
+		if not Body or IsCommand(Lower) then
+			return nil
+		end
+
+		local Highest = 0
+		local UsesStar = false
+
+		for Mark in string.gmatch(Body, "%$([1-9%*%$])") do
+			if Mark == "*" then
+				UsesStar = true
+			elseif Mark ~= "$" then
+				Highest = math.max(Highest, tonumber(Mark))
+			end
+		end
+
+		if #RawArgs < Highest then
+			return nil, "'" .. Lower .. "' needs " .. Highest .. " value(s), got " .. #RawArgs .. "."
+		end
+
+		if Highest > 0 and not UsesStar and #RawArgs > Highest then
+			return nil, "'" .. Lower .. "' takes " .. Highest .. " value(s), got " .. #RawArgs .. "."
+		end
+
+		local Result = string.gsub(Body, "%$([1-9%*%$])", function(Mark)
+			if Mark == "$" then
+				return "$"
+			elseif Mark == "*" then
+				return table.concat(RawArgs, " ")
+			end
+
+			return RawArgs[tonumber(Mark)] or ""
+		end)
+
+		-- No placeholders: whatever was typed after the alias goes on the end
+		if Highest == 0 and not UsesStar and #RawArgs > 0 then
+			Result ..= " " .. table.concat(RawArgs, " ")
+		end
+
+		return Result
+	end
+
+	return Aliases
+end

@@ -1,0 +1,212 @@
+-- Modules.Settings
+-- The one place settings are saved and loaded. Every setting is its own small file:
+--
+--   CommandPrompt/Settings/<Key>.txt      contents: {"Value":<the setting>}
+--
+-- Anything that needs a saved value (Client, Modules.SettingsUI, future modules) goes through
+-- Get / Set / Delete here instead of touching files itself, so every setting behaves the same.
+-- Outside an executor (Studio, plain LocalScript) there are no files: values only live in memory
+-- for the session and Get falls back to the default.
+--
+-- Plain table module (like Modules.WaypointStore), required more than once, so everyone shares one store.
+--
+-- API (dot calls):
+--   Settings.Init({ ExecutionType = ..., HttpService = ... })   once, at startup
+--   Settings.Get(Key, Default)   saved value, or Default when nothing is saved
+--   Settings.Set(Key, Value)     remember it and write CommandPrompt/Settings/<Key>.txt
+--   Settings.Delete(Key)         forget it and delete its file (Get returns the default again)
+--   Settings.Has(Key)            true when a value is saved
+--
+-- Keys in use: BuilderMode, TutorialCompleted, Autocomplete, plus every Key in Modules.SettingsUI.
+
+local Settings = {}
+
+local RootFolder = "CommandPrompt"
+local SettingsFolder = RootFolder .. "/Settings"
+
+-- Files from before this module existed. They are moved into the folder the first time it runs.
+local LegacyFlagFiles = {
+	{ File = "CommandPromptBuilderModeState.txt", Key = "BuilderMode", Value = true },
+	{ File = "CommandPromptAutocompleteOff.txt", Key = "Autocomplete", Value = false },
+	{ File = "CommandPromptWarning.txt", Key = "TutorialCompleted", Value = true },
+}
+
+local LegacyJSONFile = "CommandPromptSettings.json"
+
+local HttpService = nil
+local UseFiles = false
+local Initialized = false
+local Cache = {}
+
+local function IsValidKey(Key)
+	return type(Key) == "string" and string.match(Key, "^[%w_]+$") ~= nil
+end
+
+local function CheckKey(Key)
+	if not IsValidKey(Key) then
+		error("Settings: invalid key '" .. tostring(Key) .. "' (letters, numbers and _ only)", 3)
+	end
+end
+
+local function FilePath(Key)
+	return SettingsFolder .. "/" .. Key .. ".txt"
+end
+
+local function FileExists(Path)
+	local Success, Exists = pcall(isfile, Path)
+
+	return Success and Exists == true
+end
+
+local function WriteValue(Key, Value)
+	pcall(function()
+		writefile(FilePath(Key), HttpService:JSONEncode({ Value = Value }))
+	end)
+end
+
+local function Migrate()
+
+	for _, Legacy in ipairs(LegacyFlagFiles) do
+
+		if FileExists(Legacy.File) then
+
+			if not FileExists(FilePath(Legacy.Key)) then
+				WriteValue(Legacy.Key, Legacy.Value)
+			end
+
+			pcall(delfile, Legacy.File)
+
+		end
+
+	end
+
+	if FileExists(LegacyJSONFile) then
+
+		local Success = pcall(function()
+
+			local Decoded = HttpService:JSONDecode(readfile(LegacyJSONFile))
+
+			for Key, Value in pairs(Decoded) do
+				if IsValidKey(Key) and not FileExists(FilePath(Key)) then
+					WriteValue(Key, Value)
+				end
+			end
+
+		end)
+
+		-- Only remove the old file once it was read; an unreadable one is left alone
+		if Success then
+			pcall(delfile, LegacyJSONFile)
+		end
+
+	end
+
+end
+
+function Settings.Init(Ctx)
+
+	if Initialized then
+		return Settings
+	end
+
+	Initialized = true
+
+	HttpService = Ctx.HttpService
+
+	UseFiles = Ctx.ExecutionType == "Executor"
+		and HttpService ~= nil
+		and type(isfile) == "function"
+		and type(readfile) == "function"
+		and type(writefile) == "function"
+		and type(delfile) == "function"
+		and type(isfolder) == "function"
+		and type(makefolder) == "function"
+
+	if UseFiles then
+
+		local Success = pcall(function()
+
+			if not isfolder(RootFolder) then
+				makefolder(RootFolder)
+			end
+
+			if not isfolder(SettingsFolder) then
+				makefolder(SettingsFolder)
+			end
+
+		end)
+
+		if Success then
+			Migrate()
+		else
+			UseFiles = false
+			warn("Settings: couldn't create the '" .. SettingsFolder .. "' folder, settings won't be saved.")
+		end
+
+	end
+
+	return Settings
+
+end
+
+function Settings.Get(Key, Default)
+
+	CheckKey(Key)
+
+	local Cached = Cache[Key]
+
+	if Cached ~= nil then
+		return Cached
+	end
+
+	if UseFiles and FileExists(FilePath(Key)) then
+
+		local Success, Value = pcall(function()
+			return HttpService:JSONDecode(readfile(FilePath(Key))).Value
+		end)
+
+		if Success and Value ~= nil then
+			Cache[Key] = Value
+
+			return Value
+		end
+
+	end
+
+	return Default
+
+end
+
+function Settings.Set(Key, Value)
+
+	CheckKey(Key)
+
+	if Value == nil then
+		return Settings.Delete(Key)
+	end
+
+	Cache[Key] = Value
+
+	if UseFiles then
+		WriteValue(Key, Value)
+	end
+
+end
+
+function Settings.Delete(Key)
+
+	CheckKey(Key)
+
+	Cache[Key] = nil
+
+	if UseFiles and FileExists(FilePath(Key)) then
+		pcall(delfile, FilePath(Key))
+	end
+
+end
+
+function Settings.Has(Key)
+	return Settings.Get(Key, nil) ~= nil
+end
+
+return Settings
