@@ -70,8 +70,18 @@ local function MeasureCharWidth(Label)
 	return Width
 end
 
+-- The pane is sized by scale, so the text has to follow its rows
+local WidthPerSize = 0.5 -- character width as a fraction of TextSize, measured in Attach
+
 local function UpdateColumns()
 	if Pane then
+		local TextSize = math.clamp(math.floor(Labels.Bar.AbsoluteSize.Y * 0.85), 8, 100)
+
+		for _, Label in Labels do
+			Label.TextSize = TextSize
+		end
+
+		CharWidth = TextSize * WidthPerSize
 		Columns = math.max(24, math.floor(Pane.AbsoluteSize.X / CharWidth) - 1)
 	end
 end
@@ -130,7 +140,7 @@ function Progress.Attach(Gui)
 	end
 
 	Frame, Pane, Labels = Found, FoundPane, Found4
-	CharWidth = MeasureCharWidth(Labels.Bar)
+	WidthPerSize = MeasureCharWidth(Labels.Bar) / Labels.Bar.TextSize
 
 	if ResizeConnection then
 		ResizeConnection:Disconnect()
