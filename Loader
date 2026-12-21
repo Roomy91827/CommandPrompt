@@ -130,7 +130,16 @@ local function Require(Module)
 	return Results[Module]
 end
 
-local Gui = loadstring(Get("UI"))()
+local UISource = Get("UI")
+local UIChunk, UIError = loadstring(UISource, "=UI")
+
+if not UIChunk then
+	-- Show why it failed and what was actually downloaded
+	error("CommandPrompt Loader: UI did not compile: " .. tostring(UIError)
+		.. "\nDownloaded " .. #UISource .. " characters, starting: " .. string.sub(UISource, 1, 300), 0)
+end
+
+local Gui = UIChunk()
 
 local Folders = {}
 
