@@ -1,0 +1,1060 @@
+-- Modules.SettingsUI
+-- Behaviour for the settings window. Returns function(Ctx).
+--
+-- The window is SettingsFrame > SettingsScroll (a ScrollingFrame). Two rows are hand-built in Studio
+-- (Builder Mode, Autocomplete). Every other row is generated from the Definitions table below by
+-- cloning RowTemplate / SectionTemplate, so adding a setting is just adding one entry there
+-- (give it an Order so it lands where you want it in the list). Restyle the templates in Studio
+-- to restyle every generated row.
+--
+-- Definition fields:
+--   Key          unique id (also the file name in CommandPrompt/Settings, see Modules.Settings)
+--   Order        LayoutOrder inside the scroll (Input header = 10, Display = 20, Output = 30, Automation = 35, Sounds = 40, Keybinds = 60, Gamepad Keybinds = 70, Maintenance = 80)
+--   Type         "Toggle" (On/Off) | "Cycle" (click to step through Options) | "Action" (button)
+--                | "Multi" (button that opens a list of On/Off rows, used by Autoexec)
+--                | "Keybind" (click, then press a key; one row per action in Modules.Keybinds, generated
+--                  below. No two actions can share a key, a taken key is refused with a message)
+--   Name, Description
+--   Default      Toggle: true/false. Cycle: index into Options
+--   Options      Cycle: the text shown on the button for each choice
+--   Values       Cycle: optional real value for each option (passed to Apply)
+--   Apply        function(Value, Index) run on load and whenever the setting changes
+--   ButtonText, OnClick   Action only
+--   { Section = "Name", Order = n }   adds a "# Name" heading row instead
+--
+-- A toggle's text ("On"/"Off") is its state; other scripts (Builder Mode) just set the text
+-- and this recolours it.
+
+return function(Ctx)
+	local SettingsFrame = Ctx.SettingsFrame
+	local Scroll = SettingsFrame:WaitForChild("SettingsScroll")
+	local Autocomplete = Ctx.Autocomplete
+	local Autoexec = Ctx.Autoexec
+	local ExecutionType = Ctx.ExecutionType
+	-- Modules.Settings does all the saving and loading (one file per setting)
+	local Settings = Ctx.Settings or require(script.Parent:WaitForChild("Settings"))
+	local MainFrame = Ctx.MainFrame
+	local FeedScrollingFrame = Ctx.FeedScrollingFrame
+	local Hooks = Ctx.Hooks or {}
+	local Keybinds = Ctx.Keybinds
+	local UserInputService = game:GetService("UserInputService")
+
+	local RowTemplate = Scroll:WaitForChild("RowTemplate")
+	local SectionTemplate = Scroll:WaitForChild("SectionTemplate")
+
+	local OnColor = Color3.fromRGB(19, 214, 14)
+	local OffColor = Color3.fromRGB(170, 170, 178)
+	local ValueColor = Color3.fromRGB(190, 215, 255)
+	local BaseColor = Color3.fromRGB(0, 24, 62)
+	local HoverColor = Color3.fromRGB(14, 52, 112)
+	local StrokeOn = Color3.fromRGB(19, 150, 14)
+	local StrokeOff = Color3.fromRGB(80, 110, 170)
+	local StrokeValue = Color3.fromRGB(86, 156, 255)
+
+	-- Toggle styling ----------------------------------------------------------
+	local function Paint(Button)
+		local Text = string.lower(Button.Text)
+		local Stroke = Button:FindFirstChild("ToggleStroke")
+
+		if Text == "on" then
+			Button.TextColor3 = OnColor
+			if Stroke then Stroke.Color = StrokeOn end
+		elseif Text == "off" then
+			Button.TextColor3 = OffColor
+			if Stroke then Stroke.Color = StrokeOff end
+		else
+			Button.TextColor3 = ValueColor
+			if Stroke then Stroke.Color = StrokeValue end
+		end
+	end
+
+	local function StyleToggle(Button)
+		Paint(Button)
+
+		Button:GetPropertyChangedSignal("Text"):Connect(function()
+			Paint(Button)
+		end)
+
+		Button.MouseEnter:Connect(function()
+			Button.BackgroundColor3 = HoverColor
+		end)
+
+		Button.MouseLeave:Connect(function()
+			Button.BackgroundColor3 = BaseColor
+		end)
+	end
+
+	-- Style the rows built in Studio
+	for _, Row in ipairs(Scroll:GetChildren()) do
+		local ToggleFrame = Row:FindFirstChild("ToggleFrame")
+		local Button = ToggleFrame and ToggleFrame:FindFirstChild("ToggleButton")
+
+		if Button and Row.Name ~= "RowTemplate" then
+			StyleToggle(Button)
+		end
+	end
+
+	-- Autocomplete on/off (hand-built row) -----------------------------------
+	local SetAutocomplete = nil
+
+	do
+		local AutocompleteRow = Scroll:FindFirstChild("AutocompleteFrame")
+		local AutocompleteButton = AutocompleteRow
+			and AutocompleteRow:FindFirstChild("ToggleFrame")
+			and AutocompleteRow.ToggleFrame:FindFirstChild("ToggleButton")
+
+		if AutocompleteButton then
+			SetAutocomplete = function(Enabled, Save)
+				AutocompleteButton.Text = Enabled and "On" or "Off"
+
+				if Autocomplete then
+					Autocomplete.SetEnabled(Enabled)
+				end
+
+				if Save then
+					Settings.Set("Autocomplete", Enabled)
+				end
+			end
+
+			local StartEnabled = Settings.Get("Autocomplete", true)
+
+			if type(StartEnabled) ~= "boolean" then
+				StartEnabled = true
+			end
+
+			SetAutocomplete(StartEnabled, false)
+
+			AutocompleteButton.Activated:Connect(function()
+				SetAutocomplete(string.lower(AutocompleteButton.Text) ~= "on", true)
+			end)
+		end
+	end
+
+	-- Message limit (oldest messages are removed from the feed) --------------
+	local MessageLimit = 0
+
+	local function Prune()
+		if MessageLimit <= 0 then
+			return
+		end
+
+		local Messages = {}
+
+		for _, Child in ipairs(FeedScrollingFrame:GetChildren()) do
+			if Child:IsA("GuiObject") and string.match(Child.Name, "^Message%d+$") then
+				table.insert(Messages, Child)
+			end
+		end
+
+		if #Messages <= MessageLimit then
+			return
+		end
+
+		table.sort(Messages, function(A, B)
+			return A.LayoutOrder < B.LayoutOrder
+		end)
+
+		for Index = 1, #Messages - MessageLimit do
+			Messages[Index]:Destroy()
+		end
+	end
+
+	FeedScrollingFrame.ChildAdded:Connect(function(Child)
+		if MessageLimit > 0 and string.match(Child.Name, "^Message%d+$") then
+			task.defer(Prune)
+		end
+	end)
+
+	-- Definitions ---------------------------------------------------------------
+	local ResetAll
+
+	-- Section headers and rows of each bind scheme ("Key" / "Pad"), shown or hidden by device (see UpdateBindVisibility)
+	local BindGroups = { Key = {}, Pad = {} }
+
+	local Definitions = {
+		-- Input (Builder Mode = 11 and Autocomplete = 12 are the hand-built rows)
+		{
+			Key = "AutoFocus", Order = 13, Type = "Toggle", Default = true,
+			Name = "Auto-Focus Prompt",
+			Description = "Click into the prompt automatically whenever the window opens. Turn it off on touch devices if the keyboard keeps popping up.",
+			Apply = function(Value)
+				if Hooks.SetAutoFocus then Hooks.SetAutoFocus(Value) end
+			end,
+		},
+
+		{ Section = "Display", Order = 20 },
+		{
+			Key = "TextSize", Order = 21, Type = "Cycle", Default = 2,
+			Name = "Text Size",
+			Description = "Size of the text in the prompt and the output feed.",
+			Options = { "Small", "Medium", "Large" },
+			Values = { 0.85, 1, 1.2 },
+			Apply = function(Value)
+				if Hooks.SetTextScale then Hooks.SetTextScale(Value) end
+			end,
+		},
+		{
+			Key = "Opacity", Order = 22, Type = "Cycle", Default = 1,
+			Name = "Window Opacity",
+			Description = "How solid the console window is. Lower values let the game show through behind the text.",
+			Options = { "100%", "90%", "80%", "70%" },
+			Values = { 0, 0.1, 0.2, 0.3 },
+			Apply = function(Value)
+				MainFrame.BackgroundTransparency = Value
+			end,
+		},
+		{
+			Key = "Timestamps", Order = 23, Type = "Toggle", Default = false,
+			Name = "Timestamps",
+			Description = "Put the time, like [14:43:07], in front of every new message.",
+			Apply = function(Value)
+				if not Hooks.SetOutputHook then return end
+
+				if Value then
+					Hooks.SetOutputHook(function(Text)
+						return "[" .. DateTime.now():FormatLocalTime("HH:mm:ss", "en-us") .. "] " .. Text
+					end)
+				else
+					Hooks.SetOutputHook(nil)
+				end
+			end,
+		},
+
+		{ Section = "Output", Order = 30 },
+		{
+			Key = "PrintOutput", Order = 31, Type = "Toggle", Default = true,
+			Name = "Print to Output",
+			Description = "Also print every message to the Roblox developer console (F9). Turn it off to keep that log clean.",
+			Apply = function(Value)
+				if Hooks.SetPrintToOutput then Hooks.SetPrintToOutput(Value) end
+			end,
+		},
+		{
+			Key = "MessageLimit", Order = 32, Type = "Cycle", Default = 1,
+			Name = "Message Limit",
+			Description = "Once this many messages are in the feed, the oldest ones are removed. Keeps the window fast in long sessions.",
+			Options = { "Unlimited", "100", "250", "500" },
+			Values = { 0, 100, 250, 500 },
+			Apply = function(Value)
+				MessageLimit = Value
+				Prune()
+			end,
+		},
+
+		{ Section = "Automation", Order = 35 },
+		{
+			Key = "Autoexec", Order = 36, Type = "Multi",
+			Name = "Autoexec",
+			Description = "Commands that turn themselves on when CommandPrompt starts and again every time you spawn or reset. Open the list, switch each command On or Off, and fill in its arguments (like Value or Amount) when it has any. Only commands with an on/off Toggle can be picked.",
+			Options = function()
+				return Autoexec and Autoexec.GetCandidates() or {}
+			end,
+			IsSelected = function(Name)
+				return Autoexec ~= nil and Autoexec.IsSelected(Name)
+			end,
+			SetSelected = function(Name, Enabled)
+				if Autoexec then
+					Autoexec.SetSelected(Name, Enabled)
+				end
+			end,
+			GetArgs = function(Name)
+				return Autoexec and Autoexec.GetArgs(Name) or {}
+			end,
+			GetArgValue = function(Name, ArgName)
+				return Autoexec and Autoexec.GetArgValue(Name, ArgName) or nil
+			end,
+			SetArgValue = function(Name, ArgName, Text)
+				if Autoexec then
+					return Autoexec.SetArgValue(Name, ArgName, Text)
+				end
+
+				return false, "Autoexec isn't loaded."
+			end,
+			OnReset = function()
+				if Autoexec then
+					Autoexec.Clear()
+				end
+			end,
+		},
+
+		{ Section = "Maintenance", Order = 80 },
+		{
+			Key = "Reset", Order = 81, Type = "Action", ButtonText = "Reset",
+			Name = "Reset Settings",
+			Description = "Restore Autocomplete, every keybind and every setting on this page to its default. Builder Mode is left as it is.",
+			OnClick = function()
+				ResetAll()
+			end,
+		},
+	}
+
+	-- Keybind rows: one per action in Modules.Keybinds, so a new action there gets a row automatically.
+	-- Keyboard / mouse binds go under "Keybinds", gamepad buttons under "Gamepad Keybinds" (only actions that have a
+	-- gamepad button). Which section is shown depends on the device (see UpdateBindVisibility), so a phone or tablet
+	-- with no keyboard or controller sees neither: it has nothing to rebind.
+	if Keybinds then
+		local BindSchemes = {
+			{ Scheme = "Key", Title = "Keybinds", SectionOrder = 60, KeyPrefix = "Bind" },
+			{ Scheme = "Pad", Title = "Gamepad Keybinds", SectionOrder = 70, KeyPrefix = "PadBind" },
+		}
+
+		for _, Group in ipairs(BindSchemes) do
+			local BindActions = Keybinds.GetActions(Group.Scheme)
+
+			if #BindActions > 0 then
+				table.insert(Definitions, { Section = Group.Title, Order = Group.SectionOrder, BindScheme = Group.Scheme })
+
+				for Index, Action in ipairs(BindActions) do
+					table.insert(Definitions, {
+						Key = Group.KeyPrefix .. Action.Id, Order = Group.SectionOrder + Index, Type = "Keybind",
+						Name = Action.Name,
+						Description = Action.Description,
+						ActionId = Action.Id,
+						BindScheme = Group.Scheme,
+					})
+				end
+			end
+		end
+	end
+
+	-- Sound volume rows: one per Sound in the PowerShell > Sounds folder, so a new sound there gets a row
+	-- automatically. Each one is a percentage of that sound's own starting volume (the Volume it has in Studio):
+	-- 100% = its normal volume, 0% = muted. The starting volume is kept in the sound's BaseVolume attribute.
+	do
+		local ScreenGui = SettingsFrame:FindFirstAncestorWhichIsA("ScreenGui")
+		local SoundsFolder = Ctx.Sounds or (ScreenGui and ScreenGui:FindFirstChild("Sounds"))
+
+		if SoundsFolder then
+			local VolumeOptions = {}
+			local VolumeValues = {}
+
+			for Percent = 100, 0, -10 do
+				table.insert(VolumeOptions, Percent .. "%")
+				table.insert(VolumeValues, Percent / 100)
+			end
+
+			local Sounds = {}
+
+			for _, Child in ipairs(SoundsFolder:GetChildren()) do
+				if Child:IsA("Sound") then
+					table.insert(Sounds, Child)
+				end
+			end
+
+			table.sort(Sounds, function(A, B)
+				return A.Name < B.Name
+			end)
+
+			if #Sounds > 0 then
+				table.insert(Definitions, { Section = "Sounds", Order = 40 })
+			end
+
+			for Index, Sound in ipairs(Sounds) do
+				local BaseVolume = Sound:GetAttribute("BaseVolume")
+
+				if type(BaseVolume) ~= "number" then
+					BaseVolume = Sound.Volume
+					Sound:SetAttribute("BaseVolume", BaseVolume)
+				end
+
+				local Title = (string.gsub(Sound.Name, "(%l)(%u)", "%1 %2"))
+
+				table.insert(Definitions, {
+					Key = string.gsub(Sound.Name, "[^%w_]", "") .. "Volume", Order = 40 + Index, Type = "Cycle", Default = 1,
+					Name = Title .. " Volume",
+					Description = "How loud the " .. Title .. " is, as a percentage of its normal volume. 100% is normal, 0% is muted.",
+					Options = VolumeOptions,
+					Values = VolumeValues,
+					Apply = function(Value)
+						Sound.Volume = BaseVolume * Value
+					end,
+				})
+			end
+		end
+	end
+
+	-- State (Modules.Settings handles the saving and loading) ----
+	local State = {}
+	local Buttons = {}
+	local Refreshers = {}
+	local Restylers = {}
+
+	local function SetValue(Def, Value, Save)
+		State[Def.Key] = Value
+
+		local Button = Buttons[Def.Key]
+		local Real = Value
+
+		if Def.Type == "Toggle" then
+			Button.Text = Value and "On" or "Off"
+		else
+			Button.Text = Def.Options[Value]
+			Real = Def.Values and Def.Values[Value] or Value
+		end
+
+		if Def.Apply then
+			local Success, Err = pcall(Def.Apply, Real, Value)
+
+			if not Success then
+				warn("SettingsUI: '" .. Def.Key .. "' failed: " .. tostring(Err))
+			end
+		end
+
+		if Save then
+			Settings.Set(Def.Key, Value)
+		end
+	end
+
+	-- Multi rows: the button opens a list with one On/Off row per option (used by Autoexec).
+	-- Def.Options() -> names, Def.IsSelected(Name) -> boolean, Def.SetSelected(Name, Enabled), Def.OnReset()
+	-- Optional, for options that take arguments (Autoexec): a row of inputs appears under the option while it is On.
+	--   Def.GetArgs(Name) -> { { Name, Type } }, Def.GetArgValue(Name, ArgName) -> text | nil,
+	--   Def.SetArgValue(Name, ArgName, Text) -> ok, valueOrReason
+	-- Widths inside the rows are percentages of the row. Row heights follow the text size (see Restyle).
+	local MissingColor = Color3.fromRGB(235, 87, 87)
+	local HintColor = Color3.fromRGB(110, 130, 165)
+
+	local function BuildMulti(Def, Row, Button)
+		local Groups = {}
+		local Names = {}
+		local Open = false
+		local LastSize = 14
+		local EntryHeight = 30
+		local EntryTemplate = RowTemplate:WaitForChild("ToggleFrame")
+
+		local Panel = Instance.new("Frame")
+		Panel.Name = Def.Key .. "List"
+		Panel.LayoutOrder = 2
+		Panel.Size = UDim2.new(1, 0, 0, 0)
+		Panel.BackgroundColor3 = Color3.fromRGB(0, 14, 40)
+		Panel.BorderSizePixel = 0
+		Panel.Visible = false
+
+		local PanelCorner = Instance.new("UICorner")
+		PanelCorner.CornerRadius = UDim.new(0, 4)
+		PanelCorner.Parent = Panel
+
+		local PanelStroke = Instance.new("UIStroke")
+		PanelStroke.Color = StrokeOff
+		PanelStroke.Thickness = 1
+		PanelStroke.Parent = Panel
+
+		local List = Instance.new("ScrollingFrame")
+		List.Name = "List"
+		List.Size = UDim2.fromScale(1, 1)
+		List.BackgroundTransparency = 1
+		List.BorderSizePixel = 0
+		List.ScrollBarThickness = 4
+		List.ScrollBarImageColor3 = Scroll.ScrollBarImageColor3
+		List.CanvasSize = UDim2.new()
+		List.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		List.ScrollingDirection = Enum.ScrollingDirection.Y
+		List.Parent = Panel
+
+		local ListLayout = Instance.new("UIListLayout")
+		ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		ListLayout.Padding = UDim.new(0, 2)
+		ListLayout.Parent = List
+
+		local ListPadding = Instance.new("UIPadding")
+		ListPadding.PaddingLeft = UDim.new(0, 4)
+		ListPadding.PaddingRight = UDim.new(0, 4)
+		ListPadding.PaddingTop = UDim.new(0, 4)
+		ListPadding.PaddingBottom = UDim.new(0, 4)
+		ListPadding.Parent = List
+
+		local EmptyLabel = Instance.new("TextLabel")
+		EmptyLabel.Name = "EmptyLabel"
+		EmptyLabel.LayoutOrder = 0
+		EmptyLabel.Size = UDim2.new(1, 0, 0, 20)
+		EmptyLabel.BackgroundTransparency = 1
+		EmptyLabel.Font = Enum.Font.Code
+		EmptyLabel.Text = "No on/off commands found."
+		EmptyLabel.TextColor3 = Color3.fromRGB(150, 170, 205)
+		EmptyLabel.TextXAlignment = Enum.TextXAlignment.Left
+		EmptyLabel.TextSize = 12
+		EmptyLabel.Visible = false
+		EmptyLabel.Parent = List
+
+		-- The panel grows with its content (argument rows included) up to about 6 rows, then scrolls
+		local function UpdatePanel()
+			local Content = ListLayout.AbsoluteContentSize.Y + 8
+			local Max = 6 * EntryHeight + 5 * 2 + 8
+
+			Panel.Size = UDim2.new(1, 0, 0, math.clamp(Content, EntryHeight + 8, Max))
+		end
+
+		ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(UpdatePanel)
+
+		-- Text sizes follow the rest of the window (called from ApplyScale)
+		local function Restyle(NameSize)
+			LastSize = NameSize
+			EntryHeight = math.ceil(NameSize * 2.1)
+
+			local ArgSize = math.max(NameSize - 1, 9)
+
+			for _, Group in ipairs(Groups) do
+				Group.Entry.Size = UDim2.new(1, 0, 0, EntryHeight)
+				Group.Entry.NameLabel.TextSize = NameSize
+				Group.Entry.ToggleButton.TextSize = NameSize
+
+				for _, ArgRow in ipairs(Group.ArgRows) do
+					ArgRow.Size = UDim2.new(1, 0, 0, EntryHeight)
+					ArgRow.NameLabel.TextSize = ArgSize
+
+					local Input = ArgRow:FindFirstChild("ValueBox") or ArgRow.ToggleButton
+					Input.TextSize = ArgSize
+				end
+			end
+
+			EmptyLabel.Size = UDim2.new(1, 0, 0, EntryHeight)
+			EmptyLabel.TextSize = math.max(NameSize - 2, 9)
+
+			UpdatePanel()
+		end
+
+		local function UpdateSummary()
+			local Count = 0
+
+			for _, Name in ipairs(Names) do
+				if Def.IsSelected(Name) then
+					Count += 1
+				end
+			end
+
+			Button.Text = (Count == 0 and "None" or (Count .. " on")) .. (Open and " ^" or " v")
+		end
+
+		-- One argument row: On/Off for Boolean arguments, a text box for everything else
+		local function BuildArgRow(Group, Name, Arg, Index)
+			local ArgRow = EntryTemplate:Clone()
+			ArgRow.Name = "Arg_" .. Arg.Name
+			ArgRow.LayoutOrder = Index
+			ArgRow.Visible = true
+			ArgRow.NameLabel.Text = Arg.Name
+			ArgRow.NameLabel.Size = UDim2.fromScale(0.45, 1)
+			ArgRow.NameLabel.TextColor3 = Color3.fromRGB(150, 170, 205)
+
+			local Stored = Def.GetArgValue(Name, Arg.Name)
+
+			if Arg.Type == "Boolean" then
+				local ArgButton = ArgRow.ToggleButton
+				ArgButton.Size = UDim2.fromScale(0.3, 1)
+				ArgButton.Text = Stored == "true" and "On" or "Off"
+				ArgRow.Parent = Group.ArgsFrame
+
+				StyleToggle(ArgButton)
+
+				ArgButton.Activated:Connect(function()
+					local Enabled = string.lower(ArgButton.Text) ~= "on"
+
+					Def.SetArgValue(Name, Arg.Name, Enabled and "true" or "false")
+					ArgButton.Text = Enabled and "On" or "Off"
+				end)
+
+			else
+				local Source = ArgRow.ToggleButton
+				local Box = Instance.new("TextBox")
+				Box.Name = "ValueBox"
+				Box.Size = UDim2.fromScale(0.5, 1)
+				Box.Position = Source.Position
+				Box.AnchorPoint = Source.AnchorPoint
+				Box.BackgroundColor3 = BaseColor
+				Box.BorderSizePixel = 0
+				Box.Font = Enum.Font.Code
+				Box.TextSize = Source.TextSize
+				Box.TextColor3 = ValueColor
+				Box.PlaceholderColor3 = HintColor
+				Box.PlaceholderText = Arg.Type
+				Box.ClearTextOnFocus = false
+				Box.TextXAlignment = Enum.TextXAlignment.Center
+				Box.Text = Stored or ""
+
+				Source.UICorner:Clone().Parent = Box
+
+				local Stroke = Source.ToggleStroke:Clone()
+				Stroke.Parent = Box
+
+				Source:Destroy()
+				Box.Parent = ArgRow
+				ArgRow.Parent = Group.ArgsFrame
+
+				-- Red outline while the command is On but this value is still empty
+				local function Refresh()
+					local Missing = Def.IsSelected(Name) and Def.GetArgValue(Name, Arg.Name) == nil
+
+					Stroke.Color = Missing and MissingColor or StrokeValue
+				end
+
+				Box.FocusLost:Connect(function()
+					local Ok, Result = Def.SetArgValue(Name, Arg.Name, Box.Text)
+
+					if Ok then
+						Box.Text = Def.GetArgValue(Name, Arg.Name) or ""
+						Refresh()
+						return
+					end
+
+					-- Rejected: put the saved text back and say why for a moment
+					Box.Text = Def.GetArgValue(Name, Arg.Name) or ""
+					Stroke.Color = MissingColor
+
+					local Original = Arg.Type
+
+					if Box.Text == "" then
+						Box.PlaceholderText = Result or "Invalid value."
+					end
+
+					task.delay(1.5, function()
+						if Box.Parent then
+							Box.PlaceholderText = Original
+							Refresh()
+						end
+					end)
+				end)
+
+				table.insert(Group.Refreshers, Refresh)
+				Refresh()
+			end
+
+			table.insert(Group.ArgRows, ArgRow)
+		end
+
+		local function Rebuild()
+			for _, Group in ipairs(Groups) do
+				Group.Frame:Destroy()
+			end
+
+			table.clear(Groups)
+
+			Names = Def.Options()
+			EmptyLabel.Visible = #Names == 0
+
+			for Index, Name in ipairs(Names) do
+				local Frame = Instance.new("Frame")
+				Frame.Name = Name
+				Frame.LayoutOrder = Index
+				Frame.Size = UDim2.fromScale(1, 0)
+				Frame.AutomaticSize = Enum.AutomaticSize.Y
+				Frame.BackgroundTransparency = 1
+				Frame.BorderSizePixel = 0
+				Frame.Parent = List
+
+				local FrameLayout = Instance.new("UIListLayout")
+				FrameLayout.SortOrder = Enum.SortOrder.LayoutOrder
+				FrameLayout.Padding = UDim.new(0, 2)
+				FrameLayout.Parent = Frame
+
+				local Entry = EntryTemplate:Clone()
+				Entry.Name = "Entry"
+				Entry.LayoutOrder = 1
+				Entry.Visible = true
+				Entry.NameLabel.Text = Name
+
+				local EntryButton = Entry.ToggleButton
+				EntryButton.Text = Def.IsSelected(Name) and "On" or "Off"
+				Entry.Parent = Frame
+
+				StyleToggle(EntryButton)
+
+				local Group = {
+					Frame = Frame,
+					Entry = Entry,
+					ArgRows = {},
+					Refreshers = {},
+				}
+
+				-- Argument rows sit indented under the command and are only shown while it is On
+				local Args = Def.GetArgs and Def.GetArgs(Name) or {}
+
+				if #Args > 0 then
+					local ArgsFrame = Instance.new("Frame")
+					ArgsFrame.Name = "Args"
+					ArgsFrame.LayoutOrder = 2
+					ArgsFrame.Size = UDim2.fromScale(1, 0)
+					ArgsFrame.AutomaticSize = Enum.AutomaticSize.Y
+					ArgsFrame.BackgroundTransparency = 1
+					ArgsFrame.BorderSizePixel = 0
+					ArgsFrame.Visible = Def.IsSelected(Name)
+					ArgsFrame.Parent = Frame
+
+					local ArgsLayout = Instance.new("UIListLayout")
+					ArgsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+					ArgsLayout.Padding = UDim.new(0, 2)
+					ArgsLayout.Parent = ArgsFrame
+
+					local ArgsPadding = Instance.new("UIPadding")
+					ArgsPadding.PaddingLeft = UDim.new(0.06, 0)
+					ArgsPadding.Parent = ArgsFrame
+
+					Group.ArgsFrame = ArgsFrame
+
+					for ArgIndex, Arg in ipairs(Args) do
+						BuildArgRow(Group, Name, Arg, ArgIndex)
+					end
+				end
+
+				EntryButton.Activated:Connect(function()
+					local Enabled = not Def.IsSelected(Name)
+
+					Def.SetSelected(Name, Enabled)
+					EntryButton.Text = Enabled and "On" or "Off"
+
+					if Group.ArgsFrame then
+						Group.ArgsFrame.Visible = Enabled
+					end
+
+					for _, Refresh in ipairs(Group.Refreshers) do
+						Refresh()
+					end
+
+					UpdateSummary()
+				end)
+
+				table.insert(Groups, Group)
+			end
+
+			UpdateSummary()
+			Restyle(LastSize)
+		end
+
+		Button.Activated:Connect(function()
+			Open = not Open
+			Panel.Visible = Open
+			UpdateSummary()
+		end)
+
+		-- The list sits right under the button, above the description
+		Row.DescriptionLabel.LayoutOrder = 3
+
+		local Divider = Row:FindFirstChild("Divider")
+
+		if Divider then
+			Divider.LayoutOrder = 4
+		end
+
+		Panel.Parent = Row
+
+		Refreshers[Def.Key] = Rebuild
+		table.insert(Restylers, Restyle)
+
+		Rebuild()
+	end
+
+	-- Keybind rows: click the button, press a key (keyboard rows), a mouse button (Right / Middle Mouse, Right Click
+	-- Teleport only) or a gamepad button (gamepad rows). Escape / gamepad B or clicking again cancels.
+	-- An input another action already holds is refused (Modules.Keybinds) and the reason shows in the row's description.
+	local ActiveCapture = nil
+
+	-- What a press means for a row: the KeyCode / mouse UserInputType to bind, or nil to ignore it.
+	-- Left Mouse and gamepad A are ignored on purpose: they are how the row's own button is pressed, so they cancel a pick.
+	local function PickInput(Scheme, Input)
+		local Type = Input.UserInputType
+
+		if Scheme == "Pad" then
+			local Code = Input.KeyCode
+
+			if not string.find(Type.Name, "^Gamepad")
+				or Code == Enum.KeyCode.ButtonA
+				or Code == Enum.KeyCode.Thumbstick1
+				or Code == Enum.KeyCode.Thumbstick2
+				or Code == Enum.KeyCode.Unknown then
+				return nil
+			end
+
+			return Code
+		end
+
+		if Type == Enum.UserInputType.Keyboard then
+			return Input.KeyCode
+		end
+
+		if Type == Enum.UserInputType.MouseButton2 or Type == Enum.UserInputType.MouseButton3 then
+			return Type
+		end
+
+		return nil
+	end
+
+	local function BuildKeybind(Def, Row, Button)
+		local UserInputService = game:GetService("UserInputService")
+		local Id = Def.ActionId
+		local Scheme = Def.BindScheme or "Key"
+		local Description = Row.DescriptionLabel
+		local OriginalText = Description.Text
+		local OriginalColor = Description.TextColor3
+		local Capture = nil
+		local Notice = 0
+
+		local function Refresh()
+			Button.Text = Capture and (Scheme == "Pad" and "Press a button" or "Press a key") or Keybinds.KeyName(Keybinds.Get(Id, Scheme))
+		end
+
+		local function StopCapture()
+			if Capture then
+				Capture:Disconnect()
+				Capture = nil
+				Keybinds.SetCapturing(false)
+
+				if ActiveCapture == StopCapture then
+					ActiveCapture = nil
+				end
+			end
+
+			Refresh()
+		end
+
+		local function Say(Message)
+			Notice += 1
+
+			local Mine = Notice
+
+			Description.Text = Message
+			Description.TextColor3 = MissingColor
+
+			task.delay(3.5, function()
+				if Notice == Mine and Description.Parent then
+					Description.Text = OriginalText
+					Description.TextColor3 = OriginalColor
+				end
+			end)
+		end
+
+		Button.Activated:Connect(function()
+			if Capture then
+				StopCapture()
+				return
+			end
+
+			-- Only one row listens at a time
+			if ActiveCapture then
+				ActiveCapture()
+			end
+
+			ActiveCapture = StopCapture
+			Keybinds.SetCapturing(true)
+
+			Capture = UserInputService.InputBegan:Connect(function(Input)
+				local Key = PickInput(Scheme, Input)
+
+				if Key == nil then
+					return
+				end
+
+				-- Key: the key, mouse button or gamepad button that was pressed
+
+				StopCapture()
+
+				if Key == Enum.KeyCode.Escape or Key == Enum.KeyCode.ButtonB then
+					return
+				end
+
+				local Ok, Message = Keybinds.Set(Id, Key)
+
+				if Ok then
+					Refresh()
+				else
+					Say(Message)
+				end
+			end)
+
+			Refresh()
+		end)
+
+		-- Reset (or any other change) updates the button
+		Keybinds.OnChanged(function(ChangedId)
+			if ChangedId == Id then
+				Refresh()
+			end
+		end)
+
+		-- Leaving the settings page cancels a pick in progress
+		SettingsFrame:GetPropertyChangedSignal("Visible"):Connect(function()
+			if not SettingsFrame.Visible then
+				StopCapture()
+			end
+		end)
+
+		Refresh()
+	end
+
+	ResetAll = function()
+		for _, Def in ipairs(Definitions) do
+			if Def.Type == "Multi" then
+				if Def.OnReset then
+					Def.OnReset()
+				end
+
+				if Refreshers[Def.Key] then
+					Refreshers[Def.Key]()
+				end
+
+			elseif Def.Key and Def.Type ~= "Action" and Def.Type ~= "Keybind" then
+				SetValue(Def, Def.Default, false)
+				Settings.Delete(Def.Key)
+			end
+		end
+
+		if SetAutocomplete then
+			SetAutocomplete(true, false)
+			Settings.Delete("Autocomplete")
+		end
+
+		if Keybinds then
+			Keybinds.ResetAll()
+		end
+	end
+
+	-- Build the rows ---------------------------------------------------------------
+	for _, Def in ipairs(Definitions) do
+		if Def.Section then
+			local Header = SectionTemplate:Clone()
+			Header.Name = "Section_" .. Def.Section
+			Header.SectionLabel.Text = "# " .. Def.Section
+			Header.LayoutOrder = Def.Order
+			Header.Visible = true
+			Header.Parent = Scroll
+
+			if Def.BindScheme then
+				table.insert(BindGroups[Def.BindScheme], Header)
+			end
+		else
+			local Row = RowTemplate:Clone()
+			Row.Name = Def.Key .. "Frame"
+			Row.LayoutOrder = Def.Order
+			Row.Visible = true
+			Row.ToggleFrame.NameLabel.Text = Def.Name
+			Row.DescriptionLabel.Text = Def.Description
+
+			local Button = Row.ToggleFrame.ToggleButton
+			Buttons[Def.Key] = Button
+			Row.Parent = Scroll
+
+			StyleToggle(Button)
+
+			if Def.Type == "Multi" then
+				BuildMulti(Def, Row, Button)
+
+			elseif Def.Type == "Keybind" then
+				table.insert(BindGroups[Def.BindScheme or "Key"], Row)
+				BuildKeybind(Def, Row, Button)
+
+			elseif Def.Type == "Action" then
+				Button.Text = Def.ButtonText or "Run"
+
+				Button.Activated:Connect(function()
+					local Original = Def.ButtonText or "Run"
+
+					if Def.OnClick then
+						Def.OnClick(Button)
+					end
+
+					Button.Text = "Done"
+
+					task.delay(1.2, function()
+						if Button.Parent then
+							Button.Text = Original
+						end
+					end)
+				end)
+			else
+				local Start = Settings.Get(Def.Key, Def.Default)
+
+				if Def.Type == "Toggle" then
+					if type(Start) ~= "boolean" then
+						Start = Def.Default
+					end
+				else
+					if type(Start) ~= "number" or not Def.Options[Start] then
+						Start = Def.Default
+					end
+				end
+
+				SetValue(Def, Start, false)
+
+				Button.Activated:Connect(function()
+					if Def.Type == "Toggle" then
+						SetValue(Def, not State[Def.Key], true)
+					else
+						SetValue(Def, State[Def.Key] % #Def.Options + 1, true)
+					end
+				end)
+			end
+		end
+	end
+
+	-- Which bind sections this device can use: Keybinds needs a keyboard, Gamepad Keybinds needs a controller.
+	-- A phone or tablet with neither sees no binds section at all (nothing there could be changed), and it comes
+	-- back on its own if a keyboard or controller is connected.
+	local function UpdateBindVisibility()
+		local Show = {
+			Key = UserInputService.KeyboardEnabled,
+			Pad = UserInputService.GamepadEnabled,
+		}
+
+		for Scheme, Items in pairs(BindGroups) do
+			for _, Item in ipairs(Items) do
+				Item.Visible = Show[Scheme] == true
+			end
+		end
+	end
+
+	local function DeferBindVisibility()
+		task.defer(UpdateBindVisibility)
+	end
+
+	UpdateBindVisibility()
+
+	for _, Property in ipairs({ "KeyboardEnabled", "GamepadEnabled" }) do
+		pcall(function()
+			UserInputService:GetPropertyChangedSignal(Property):Connect(DeferBindVisibility)
+		end)
+	end
+
+	UserInputService.GamepadConnected:Connect(DeferBindVisibility)
+	UserInputService.GamepadDisconnected:Connect(DeferBindVisibility)
+	SettingsFrame:GetPropertyChangedSignal("Visible"):Connect(UpdateBindVisibility)
+
+	-- Keep text readable at any window size (rows size themselves from their text) --------
+	local function ApplyScale()
+		local Height = SettingsFrame.AbsoluteSize.Y
+
+		if Height <= 0 then
+			return
+		end
+
+		local NameSize = math.clamp(math.floor(Height * 0.026 + 0.5), 11, 18)
+		local DescSize = math.clamp(math.floor(Height * 0.021 + 0.5), 9, 14)
+
+		for _, Row in ipairs(Scroll:GetChildren()) do
+			if Row:IsA("Frame") then
+				local ToggleFrame = Row:FindFirstChild("ToggleFrame")
+				local SectionLabel = Row:FindFirstChild("SectionLabel")
+
+				if ToggleFrame then
+					ToggleFrame.Size = UDim2.new(1, 0, 0, math.ceil(NameSize * 2.1))
+					ToggleFrame.NameLabel.TextSize = NameSize
+					ToggleFrame.ToggleButton.TextSize = NameSize
+
+					local Description = Row:FindFirstChild("DescriptionLabel")
+
+					if Description then
+						Description.TextSize = DescSize
+					end
+				end
+
+				if SectionLabel then
+					SectionLabel.TextSize = NameSize
+				end
+			end
+		end
+
+		for _, Restyle in ipairs(Restylers) do
+			Restyle(NameSize)
+		end
+	end
+
+	SettingsFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(ApplyScale)
+	SettingsFrame:GetPropertyChangedSignal("Visible"):Connect(ApplyScale)
+	ApplyScale()
+end

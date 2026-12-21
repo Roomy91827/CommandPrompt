@@ -1,0 +1,420 @@
+-- Modules.Autoexec
+-- Commands that turn themselves on when CommandPrompt starts and again every time you spawn or reset.
+-- Returns function(Ctx) -> Autoexec.
+--
+-- Any command with a Boolean argument called "Toggle" can be picked. Its other arguments (Value, Amount,
+-- Distance, OtherPlayer, WallCheck, ...) are chosen by you in the settings list and are passed to the
+-- command every time it runs. Player arguments accept a name or "?" (random player) or "#" (nearest player),
+-- same as typing the command yourself.
+--
+-- Saved by Modules.Settings under the key "Autoexec" as a list:
+--   { { Name = "Fly", Enabled = true, Args = { Amount = "50" } }, ... }
+-- Older saves (a plain list of command names) still load, with no arguments.
+--
+-- API:
+--   Autoexec.GetCandidates()                     sorted names of every command that can be picked
+--   Autoexec.GetArgs(Name)                       the command's arguments except Toggle: { { Name = ..., Type = ... }, ... }
+--   Autoexec.GetArgValue(Name, ArgName)          saved text for an argument, or nil
+--   Autoexec.SetArgValue(Name, ArgName, Text)    check + save an argument ("" clears it) -> true, Text | false, Reason
+--   Autoexec.GetMissing(Name)                    names of required arguments that have no value yet
+--   Autoexec.GetSelected()                       sorted names of the picked commands
+--   Autoexec.IsSelected(Name)                    true when the command is picked
+--   Autoexec.SetSelected(Name, Enabled)          pick / unpick a command (saved right away; it first runs on the next launch or spawn)
+--   Autoexec.Clear()                             unpick everything and forget every argument
+--   Autoexec.Run(Reason)                         turn every picked command on ("launch" or "spawn"); called by Client
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Settings = Ctx.Settings
+	local Player = Ctx.Player
+	local SendOutput = Ctx.SendOutput
+	local ExecuteCommand = Ctx.ExecuteCommand
+
+	local SettingsKey = "Autoexec"
+
+	local Autoexec = {}
+
+	-- Entries[Name] = { Enabled = boolean, Args = { [ArgName] = "text" } }
+	local Entries = {}
+	local RunId = 0
+
+	-- Saved selection ---------------------------------------------------------
+	local Saved = Settings.Get(SettingsKey, {})
+
+	if type(Saved) == "table" then
+		for _, Item in ipairs(Saved) do
+
+			if type(Item) == "string" then
+				Entries[Item] = { Enabled = true, Args = {} }
+
+			elseif type(Item) == "table" and type(Item.Name) == "string" then
+				local Args = {}
+
+				if type(Item.Args) == "table" then
+					for ArgName, Value in pairs(Item.Args) do
+						if type(ArgName) == "string" and type(Value) == "string" then
+							Args[ArgName] = Value
+						end
+					end
+				end
+
+				Entries[Item.Name] = { Enabled = Item.Enabled ~= false, Args = Args }
+			end
+
+		end
+	end
+
+	local function GetEntry(Name)
+		local Entry = Entries[Name]
+
+		if not Entry then
+			Entry = { Enabled = false, Args = {} }
+			Entries[Name] = Entry
+		end
+
+		return Entry
+	end
+
+	-- A command can be picked when it has a Boolean "Toggle" argument (that is what turns it on)
+	local function IsCandidate(Command)
+		if Command.Hidden then
+			return false
+		end
+
+		for _, Arg in ipairs(Command.Args or {}) do
+			if Arg.Name == "Toggle" and Arg.Type == "Boolean" then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function FindArg(Command, ArgName)
+		for _, Arg in ipairs(Command.Args or {}) do
+			if Arg.Name == ArgName then
+				return Arg
+			end
+		end
+
+		return nil
+	end
+
+	function Autoexec.GetCandidates()
+		local Names = {}
+
+		for Name, Command in pairs(CommandData) do
+			if IsCandidate(Command) then
+				table.insert(Names, Name)
+			end
+		end
+
+		table.sort(Names)
+
+		return Names
+	end
+
+	function Autoexec.GetArgs(Name)
+		local Command = CommandData[Name]
+		local List = {}
+
+		if not Command then
+			return List
+		end
+
+		for _, Arg in ipairs(Command.Args or {}) do
+			if Arg.Name ~= "Toggle" then
+				table.insert(List, { Name = Arg.Name, Type = Arg.Type })
+			end
+		end
+
+		return List
+	end
+
+	function Autoexec.GetSelected()
+		local Names = {}
+
+		for Name, Entry in pairs(Entries) do
+			if Entry.Enabled then
+				table.insert(Names, Name)
+			end
+		end
+
+		table.sort(Names)
+
+		return Names
+	end
+
+	function Autoexec.IsSelected(Name)
+		local Entry = Entries[Name]
+
+		return Entry ~= nil and Entry.Enabled == true
+	end
+
+	local function Save()
+		local Names = {}
+
+		for Name, Entry in pairs(Entries) do
+			if Entry.Enabled or next(Entry.Args) ~= nil then
+				table.insert(Names, Name)
+			end
+		end
+
+		table.sort(Names)
+
+		local List = {}
+
+		for _, Name in ipairs(Names) do
+			local Entry = Entries[Name]
+			local Item = { Name = Name, Enabled = Entry.Enabled }
+
+			if next(Entry.Args) ~= nil then
+				Item.Args = table.clone(Entry.Args)
+			end
+
+			table.insert(List, Item)
+		end
+
+		if #List == 0 then
+			Settings.Delete(SettingsKey)
+		else
+			Settings.Set(SettingsKey, List)
+		end
+	end
+
+	function Autoexec.SetSelected(Name, Enabled)
+		GetEntry(Name).Enabled = Enabled and true or false
+		Save()
+	end
+
+	function Autoexec.Clear()
+		table.clear(Entries)
+		Save()
+	end
+
+	-- Arguments -------------------------------------------------------------------
+	-- Saved values may contain spaces: they are put in quotes when the command is typed (see Quote)
+	local function Normalize(ArgType, Text)
+		Text = string.gsub(Text, "^%s+", "")
+		Text = string.gsub(Text, "%s+$", "")
+
+		if Text == "" then
+			return ""
+		end
+
+		if ArgType == "Number" then
+			if not tonumber(Text) then
+				return nil, "Expected a number."
+			end
+
+			return Text
+
+		elseif ArgType == "Boolean" then
+			local Lower = string.lower(Text)
+
+			if Lower ~= "true" and Lower ~= "false" then
+				return nil, "Expected true or false."
+			end
+
+			return Lower
+		end
+
+		-- String and Player are checked by the command itself when it runs
+		return Text
+	end
+
+	function Autoexec.GetArgValue(Name, ArgName)
+		local Entry = Entries[Name]
+
+		return Entry and Entry.Args[ArgName] or nil
+	end
+
+	function Autoexec.SetArgValue(Name, ArgName, Text)
+		local Command = CommandData[Name]
+		local Info = Command and ArgName ~= "Toggle" and FindArg(Command, ArgName)
+
+		if not Info then
+			return false, "Unknown argument."
+		end
+
+		local Value, Reason = Normalize(Info.Type, tostring(Text or ""))
+
+		if Value == nil then
+			return false, Reason
+		end
+
+		GetEntry(Name).Args[ArgName] = Value ~= "" and Value or nil
+		Save()
+
+		return true, Value
+	end
+
+	-- Arguments that have to be filled in before the command can run (Booleans default to false)
+	function Autoexec.GetMissing(Name)
+		local Missing = {}
+
+		for _, Arg in ipairs(Autoexec.GetArgs(Name)) do
+			if Arg.Type ~= "Boolean" and Autoexec.GetArgValue(Name, Arg.Name) == nil then
+				table.insert(Missing, Arg.Name)
+			end
+		end
+
+		return Missing
+	end
+
+	-- Values with spaces, quotes or backslashes are wrapped in "quotes" (CommandPrompt's quoted arguments)
+	local function Quote(Value)
+		if string.find(Value, "[%s\"\\]") then
+			return "\"" .. (string.gsub(Value, "([\"\\])", "\\%1")) .. "\""
+		end
+
+		return Value
+	end
+
+	-- "Fly Amount=50 Toggle=true": every argument is named, so the order and any "=" in a value are safe
+	local function BuildText(Name, Command)
+		local Parts = { Name }
+
+		for _, Arg in ipairs(Command.Args or {}) do
+			local Value
+
+			if Arg.Name == "Toggle" then
+				Value = "true"
+			else
+				Value = Autoexec.GetArgValue(Name, Arg.Name)
+
+				if Value == nil and Arg.Type == "Boolean" then
+					Value = "false"
+				end
+			end
+
+			if Value == nil then
+				return nil
+			end
+
+			table.insert(Parts, Arg.Name .. "=" .. Quote(Value))
+		end
+
+		return table.concat(Parts, " ")
+	end
+
+	-- Running -------------------------------------------------------------------
+	local function IsActive(Command)
+		local Data = Command.Data
+		local Stored = Data and Data.StoredValues
+
+		if not Stored then
+			return false
+		end
+
+		if Stored.Active or Stored.Enabled then
+			return true
+		end
+
+		for _, Value in pairs(Stored) do
+			if typeof(Value) == "RBXScriptConnection" then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function WaitForCharacter()
+		local Character = Player.Character or Player.CharacterAdded:Wait()
+
+		Character:WaitForChild("Humanoid", 10)
+		Character:WaitForChild("HumanoidRootPart", 10)
+
+		return Character
+	end
+
+	function Autoexec.Run(Reason)
+
+		-- A newer run (for example another reset) takes over from an older one
+		RunId += 1
+		local ThisRun = RunId
+
+		local Names = Autoexec.GetSelected()
+
+		if #Names == 0 then
+			return
+		end
+
+		WaitForCharacter()
+		task.wait(0.3)
+
+		local Enabled = {}
+
+		for _, Name in ipairs(Names) do
+
+			if ThisRun ~= RunId then
+				return
+			end
+
+			local Command = CommandData[Name]
+
+			if not Command or not IsCandidate(Command) then
+
+				SendOutput({
+					Type = "Error",
+					Text = "[Autoexec] '" .. Name .. "' no longer has an on/off Toggle, skipped."
+				})
+
+			else
+
+				local Missing = Autoexec.GetMissing(Name)
+				local Text = #Missing == 0 and BuildText(Name, Command) or nil
+
+				if not Text then
+
+					SendOutput({
+						Type = "Error",
+						Text = "[Autoexec] '" .. Name .. "' needs a value for " .. table.concat(Missing, ", ") .. ", skipped."
+					})
+
+				else
+
+					-- Anything still running is turned off first so it re-applies cleanly to the new character
+					if IsActive(Command) then
+						local Data = Command.Data
+
+						pcall(function()
+							if Data.Disconnect then
+								Data.Disconnect(Data.StoredValues)
+							end
+						end)
+
+						table.clear(Data.StoredValues)
+					end
+
+					-- true = quiet run (no echo, no history); returns true when the command succeeded
+					if ExecuteCommand(Text, true) == true then
+						table.insert(Enabled, Name)
+					else
+						SendOutput({
+							Type = "Error",
+							Sound = "CriticalError",
+							Text = "[Autoexec] '" .. Name .. "' did not start."
+						})
+					end
+
+					task.wait()
+
+				end
+
+			end
+
+		end
+
+		if #Enabled > 0 and ThisRun == RunId then
+			SendOutput({
+				Type = "Success",
+				Text = "[Autoexec] " .. (Reason == "spawn" and "Re-applied: " or "Enabled: ") .. table.concat(Enabled, ", ")
+			})
+		end
+
+	end
+
+	return Autoexec
+end

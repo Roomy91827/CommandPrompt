@@ -1,0 +1,188 @@
+-- Modules.CommandUtil
+-- Helpers shared by every command module. Returns function(Ctx) -> Util.
+
+return function(Ctx)
+	local Player = Ctx.Player
+	local Players = Ctx.Players
+	local SendOutput = Ctx.SendOutput
+
+	local Util = {}
+
+	-- Result tables returned from command callbacks ------------------------
+	function Util.Succeed(Message)
+		return { Result = "Success", Message = Message }
+	end
+
+	function Util.Fail(Message)
+		return { Result = "Failed", Message = Message }
+	end
+
+	-- A failure that isn't the player's fault (character or Humanoid missing when it should exist, something
+	-- internal broke, a test failed). Plays CriticalError instead of ErrorSound.
+	function Util.FailCritical(Message)
+		return { Result = "Failed", Message = Message, Critical = true }
+	end
+
+	-- Console output shortcuts ---------------------------------------------
+	-- Sound is optional: a name from PowerShell > Sounds (like "CriticalError"), or false for silence
+	function Util.SendError(Text, Sound)
+		SendOutput({ Type = "Error", Text = Text, Sound = Sound })
+	end
+
+	function Util.SendSuccess(Text)
+		SendOutput({ Type = "Success", Text = Text })
+	end
+
+	function Util.SendInfo(Text)
+		SendOutput({ Type = "Info", Text = Text })
+	end
+
+	-- Character lookups (default to the local player) ----------------------
+	function Util.GetCharacter(Target)
+		return (Target or Player).Character
+	end
+
+	function Util.GetHumanoid(Target)
+		local Character = Util.GetCharacter(Target)
+		return Character and Character:FindFirstChildOfClass("Humanoid")
+	end
+
+	function Util.GetRoot(Target)
+		local Character = Util.GetCharacter(Target)
+		return Character and Character:FindFirstChild("HumanoidRootPart")
+	end
+
+	-- Helpers that used to live in the big Client script -------------------
+	local function FormatList(List)
+		local Output = {}
+
+		for _, Value in ipairs(List or {}) do
+			if typeof(Value) == "table" then
+				Value = Value.Name or Value.Type or Value.Description or "Unknown"
+			end
+
+			table.insert(Output, tostring(Value))
+		end
+
+		return #Output > 0 and table.concat(Output, ", ") or "None"
+	end
+
+	local function GetNearest()
+
+		local Nearest = nil
+		local NearestDistance = math.huge
+
+		local Character = Player.Character
+		if not Character then
+			return Nearest
+		end
+
+		local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+		if not HumanoidRootPart then
+			return Nearest
+		end
+
+		local PlayerList = Players:GetPlayers()
+		for _, PlayerB in pairs(PlayerList) do
+			if PlayerB == Player then
+				continue
+			end
+			local CharacterB = PlayerB.Character
+			if not CharacterB then
+				continue
+			end
+			local HumanoidRootPartB = CharacterB:FindFirstChild("HumanoidRootPart")
+			if not HumanoidRootPartB then
+				continue
+			end
+			local HumanoidB = CharacterB:FindFirstChildOfClass("Humanoid")
+			if not HumanoidB then
+				continue
+			end
+			if HumanoidB.Health <= 0 then
+				continue
+			end
+			local Distance = (HumanoidRootPart.Position - HumanoidRootPartB.Position).Magnitude
+			if Distance < NearestDistance then
+				Nearest = PlayerB
+				NearestDistance = Distance
+			end
+		end
+
+		return Nearest
+	end
+
+	-- Checks a command line that another command is going to run (Loop, Repeat).
+	-- Every part of a chained line must start with a real command or alias, and none may be Loop or Repeat.
+	-- Returns nil when it is fine, otherwise the reason. Verb is "loop" or "repeat" (used in the message).
+	local function IsCommandWord(Word, CommandName)
+
+		local Command = Ctx.CommandData[CommandName]
+
+		if not Command then
+			return false
+		end
+
+		if Word == string.lower(CommandName) then
+			return true
+		end
+
+		for _, Alias in ipairs(Command.Alias or {}) do
+			if Word == string.lower(Alias) then
+				return true
+			end
+		end
+
+		return false
+
+	end
+
+	local function IsKnownWord(Word)
+
+		for CommandName in pairs(Ctx.CommandData) do
+			if IsCommandWord(Word, CommandName) then
+				return true
+			end
+		end
+
+		return Ctx.Aliases ~= nil and Ctx.Aliases.Get(Word) ~= nil
+
+	end
+
+	function Util.CheckCommandLine(Line, Verb)
+
+		local Parts = { { Text = Line } }
+
+		if Ctx.Aliases then
+			local Split, Reason = Ctx.Aliases.Split(Line)
+
+			if not Split then
+				return Reason
+			end
+
+			Parts = Split
+		end
+
+		for _, Part in ipairs(Parts) do
+
+			local Word = string.lower(string.match(Part.Text, "^%s*(%S+)") or "")
+
+			if IsCommandWord(Word, "LoopCommand") or IsCommandWord(Word, "RepeatCommand") then
+				return "You can't " .. Verb .. " the loop or repeat commands."
+			end
+
+			if not IsKnownWord(Word) then
+				return "Unknown command: " .. Word
+			end
+
+		end
+
+		return nil
+
+	end
+
+	Util.FormatList = FormatList
+	Util.GetNearest = GetNearest
+
+	return Util
+end
