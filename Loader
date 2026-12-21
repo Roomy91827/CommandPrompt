@@ -132,24 +132,84 @@ end
 
 local Gui = loadstring(Get("UI"))()
 
-local function AddFolder(FolderName, Path, Files)
-	local Folder = Instance.new("Folder")
-	Folder.Name = FolderName
+local Folders = {}
 
-	for _, Name in ipairs(Files) do
-		local Success, Source = pcall(Get, Path .. "/" .. Name)
-
-		if Success then
-			local Module = Instance.new("ModuleScript")
-			Module.Name = Name
-			Sources[Module] = Source
-			Module.Parent = Folder
-		else
-			warn("CommandPrompt Loader: failed to download " .. Path .. "/" .. Name)
-		end
+local function GetFolder(FolderName)
+	if not Folders[FolderName] then
+		local Folder = Instance.new("Folder")
+		Folder.Name = FolderName
+		Folder.Parent = Gui
+		Folders[FolderName] = Folder
 	end
 
-	Folder.Parent = Gui
+	return Folders[FolderName]
+end
+
+local function AddModule(FolderName, Path, Name)
+	local Success, Source = pcall(Get, Path .. "/" .. Name)
+
+	if not Success then
+		warn("CommandPrompt Loader: failed to download " .. Path .. "/" .. Name)
+		return nil
+	end
+
+	local Module = Instance.new("ModuleScript")
+	Module.Name = Name
+	Sources[Module] = Source
+	Module.Parent = GetFolder(FolderName)
+
+	return Module
+end
+
+-- Core/Progress is downloaded first so it can show everything after it. If it fails, loading carries on without a bar.
+local Progress
+
+do
+	local Module = AddModule("Modules", "Core", "Progress")
+
+	if Module then
+		local Success, Result = pcall(Require, Module)
+
+		if Success then
+			Progress = Result
+		else
+			warn("CommandPrompt Loader: progress bar unavailable: " .. tostring(Result))
+		end
+	end
+end
+
+if Progress then
+	-- One unit per download (the files below plus Client), then the steps Client reports while starting up
+	local Total = #CoreFiles + #CommandFiles + (LoadTests and #TestFiles or 0) + 1 + Progress.ClientSteps
+
+	pcall(function()
+		Progress.Attach(Gui)
+		Progress.Begin("Starting CommandPrompt", Total)
+	end)
+end
+
+-- Call this before anything slow so the bar says what it is waiting for
+local function Step(Status)
+	if Progress then
+		pcall(Progress.Next, Status)
+	end
+end
+
+local function Stop(Message)
+	if Progress then
+		pcall(Progress.Finish)
+	end
+
+	warn("CommandPrompt Loader: " .. Message)
+end
+
+local function AddFolder(FolderName, Path, Files)
+	GetFolder(FolderName)
+
+	for _, Name in ipairs(Files) do
+		Step("Downloading " .. Path .. "/" .. Name)
+		AddModule(FolderName, Path, Name)
+	end
 end
 
 AddFolder("Modules", "Core", CoreFiles)
@@ -159,11 +219,25 @@ if LoadTests then
 	AddFolder("Tests", "Tests", TestFiles)
 end
 
-local Client = loadstring(Get("Client"), "=Client")
+Step("Downloading Client")
+
+local Success, Client = pcall(function()
+	return assert(loadstring(Get("Client"), "=Client"))
+end)
+
+if not Success then
+	return Stop("failed to load Client: " .. tostring(Client))
+end
 
 setfenv(Client, setmetatable({
 	script = { Parent = Gui },
 	require = Require,
 }, { __index = Env, __newindex = Env }))
 
-task.spawn(Client)
+task.spawn(function()
+	local Ran, Error = xpcall(Client, debug.traceback)
+
+	if not Ran then
+		Stop("Client stopped during startup: " .. tostring(Error))
+	end
+end)
