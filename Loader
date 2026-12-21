@@ -1,0 +1,169 @@
+-- CommandPrompt Loader
+-- loadstring(game:HttpGet("https://raw.githubusercontent.com/Roomy91827/CommandPrompt/refs/heads/main/Loader"))()
+--
+-- To update: add or remove a file name in the lists below.
+-- Core/*    -> PowerShell.Modules
+-- Modules/* -> PowerShell.Commands
+-- Tests/*   -> PowerShell.Tests (used by the `runtests` command; set LoadTests to false to skip downloading them)
+
+local LoadTests = true
+
+local Base = "https://raw.githubusercontent.com/Roomy91827/CommandPrompt/refs/heads/main/"
+
+local CoreFiles = {
+	"Autocomplete",
+	"CommandUtil",
+	"Enforcer",
+	"SettingsUI",
+	"WaypointStore",
+	"Settings",
+	"WindowManager",
+	"Autoexec",
+	"Aliases",
+	"Keybinds",
+}
+
+local CommandFiles = {
+	"AirJump",
+	"AntiIdle",
+	"AntiVoid",
+	"AddAlias",
+	"AvoidCharacters",
+	"Bang",
+	"Clear",
+	"Controls",
+	"Credits",
+	"DeleteWaypoint",
+	"Dice",
+	"DisableCommand",
+	"ESP",
+	"FieldOfView",
+	"Fly",
+	"Follow",
+	"Freecam",
+	"Fullbright",
+	"GetCommandInfo",
+	"GetGameInfo",
+	"GetPlayerInfo",
+	"GetPlayerList",
+	"GotoWaypoint",
+	"Gravity",
+	"Hacking",
+	"Help",
+	"Hide",
+	"HideUI",
+	"IncreasePerformance",
+	"JoinGame",
+	"LoadScript",
+	"LoopCommand",
+	"Lucky",
+	"ListAliases",
+	"Network",
+	"Noclip",
+	"NoFog",
+	"Orbit",
+	"PartJump",
+	"PartWalk",
+	"Position",
+	"Rejoin",
+	"Reload",
+	"RemoveAlias",
+	"RepeatCommand",
+	"Reset",
+	"RightClickTP",
+	"RunTests",
+	"ServerHop",
+	"SetHipheight",
+	"SetJumppower",
+	"SetWalkspeed",
+	"SetWaypoint",
+	"Shrek",
+	"Sit",
+	"Skid",
+	"Teleport",
+	"TestError",
+	"TimeOfDay",
+	"VFowardTeleport",
+	"View",
+	"Wait",
+	"Waypoints",
+	"XRay",
+	"Zoom",
+}
+
+-- Test suites. Framework and Support are shared helpers; the rest are the suites run by Modules/RunTests.
+local TestFiles = {
+	"Framework",
+	"Support",
+	"Registry",
+	"Arguments",
+	"Commands",
+	"Aliases",
+	"Cleanup",
+	"Failures",
+}
+
+local Env = getfenv(1)
+local RealRequire = Env.require
+local Sources, Results = {}, {}
+
+local function Get(Path)
+	return game:HttpGet(Base .. Path)
+end
+
+-- Executors can't set ModuleScript.Source, so require() is redirected to loadstring.
+local function Require(Module)
+	local Source = Sources[Module]
+
+	if not Source then
+		return RealRequire(Module)
+	end
+
+	if Results[Module] == nil then
+		local Chunk = assert(loadstring(Source, "=" .. Module.Name))
+
+		setfenv(Chunk, setmetatable({ script = Module, require = Require }, { __index = Env, __newindex = Env }))
+
+		Results[Module] = Chunk()
+	end
+
+	return Results[Module]
+end
+
+local Gui = loadstring(Get("UI"))()
+
+local function AddFolder(FolderName, Path, Files)
+	local Folder = Instance.new("Folder")
+	Folder.Name = FolderName
+
+	for _, Name in ipairs(Files) do
+		local Success, Source = pcall(Get, Path .. "/" .. Name)
+
+		if Success then
+			local Module = Instance.new("ModuleScript")
+			Module.Name = Name
+			Sources[Module] = Source
+			Module.Parent = Folder
+		else
+			warn("CommandPrompt Loader: failed to download " .. Path .. "/" .. Name)
+		end
+	end
+
+	Folder.Parent = Gui
+end
+
+AddFolder("Modules", "Core", CoreFiles)
+AddFolder("Commands", "Modules", CommandFiles)
+
+if LoadTests then
+	AddFolder("Tests", "Tests", TestFiles)
+end
+
+local Client = loadstring(Get("Client"), "=Client")
+
+setfenv(Client, setmetatable({
+	script = { Parent = Gui },
+	require = Require,
+}, { __index = Env, __newindex = Env }))
+
+task.spawn(Client)
