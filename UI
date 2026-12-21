@@ -1,4 +1,4 @@
--- Instances: 231 | Scripts: 0 | Modules: 0 | Tags: 0
+-- Instances: 229 | Scripts: 0 | Modules: 0 | Tags: 0
 local G2L = {};
 
 -- StarterGui.PowerShell
@@ -2305,8 +2305,7 @@ G2L["dc"]["ZIndex"] = 100;
 G2L["dc"]["BorderSizePixel"] = 0;
 G2L["dc"]["BackgroundColor3"] = Color3.fromRGB(2, 37, 87);
 G2L["dc"]["AnchorPoint"] = Vector2.new(0.5, 0.5);
-G2L["dc"]["AutomaticSize"] = Enum.AutomaticSize.Y;
-G2L["dc"]["Size"] = UDim2.new(0.5, 0, 0, 0);
+G2L["dc"]["Size"] = UDim2.new(0.8, 0, 0.3, 0);
 G2L["dc"]["Position"] = UDim2.new(0.5, 0, 0.5, 0);
 G2L["dc"]["Name"] = [[ProgressFrame]];
 
@@ -2318,47 +2317,79 @@ G2L["dd"] = Instance.new("UICorner", G2L["dc"]);
 
 -- StarterGui.PowerShell.ProgressFrame.UISizeConstraint
 G2L["de"] = Instance.new("UISizeConstraint", G2L["dc"]);
-G2L["de"]["MinSize"] = Vector2.new(380, 0);
-G2L["de"]["MaxSize"] = Vector2.new(900, inf);
-
-
--- StarterGui.PowerShell.ProgressFrame.UIPadding
-G2L["df"] = Instance.new("UIPadding", G2L["dc"]);
-G2L["df"]["PaddingTop"] = UDim.new(0, 8);
-G2L["df"]["PaddingRight"] = UDim.new(0, 8);
-G2L["df"]["PaddingLeft"] = UDim.new(0, 8);
-G2L["df"]["PaddingBottom"] = UDim.new(0, 8);
+G2L["de"]["MinSize"] = Vector2.new(300, 50);
+G2L["de"]["MaxSize"] = Vector2.new(720, 120);
 
 
 -- StarterGui.PowerShell.ProgressFrame.WindowStroke
-G2L["e0"] = Instance.new("UIStroke", G2L["dc"]);
-G2L["e0"]["Color"] = Color3.fromRGB(65, 65, 65);
-G2L["e0"]["ApplyStrokeMode"] = Enum.ApplyStrokeMode.Border;
-G2L["e0"]["Name"] = [[WindowStroke]];
+G2L["df"] = Instance.new("UIStroke", G2L["dc"]);
+G2L["df"]["Color"] = Color3.fromRGB(65, 65, 65);
+G2L["df"]["ApplyStrokeMode"] = Enum.ApplyStrokeMode.Border;
+G2L["df"]["Name"] = [[WindowStroke]];
 
 
 -- StarterGui.PowerShell.ProgressFrame.Pane
-G2L["e1"] = Instance.new("Frame", G2L["dc"]);
-G2L["e1"]["ZIndex"] = 100;
-G2L["e1"]["BorderSizePixel"] = 0;
-G2L["e1"]["BackgroundColor3"] = Color3.fromRGB(0, 129, 129);
-G2L["e1"]["ClipsDescendants"] = true;
-G2L["e1"]["Size"] = UDim2.new(1, 0, 0, 76);
-G2L["e1"]["Name"] = [[Pane]];
-
-
--- StarterGui.PowerShell.ProgressFrame.Pane.UIListLayout
-G2L["e2"] = Instance.new("UIListLayout", G2L["e1"]);
-G2L["e2"]["SortOrder"] = Enum.SortOrder.LayoutOrder;
-
-
--- StarterGui.PowerShell.ProgressFrame.Pane.UIPadding
-G2L["e3"] = Instance.new("UIPadding", G2L["e1"]);
-G2L["e3"]["PaddingTop"] = UDim.new(0, 2);
+G2L["e0"] = Instance.new("Frame", G2L["dc"]);
+G2L["e0"]["ZIndex"] = 100;
+G2L["e0"]["BorderSizePixel"] = 0;
+G2L["e0"]["BackgroundColor3"] = Color3.fromRGB(0, 129, 129);
+G2L["e0"]["AnchorPoint"] = Vector2.new(0.5, 0.5);
+G2L["e0"]["ClipsDescendants"] = true;
+G2L["e0"]["Size"] = UDim2.new(0.975, 0, 0.85, 0);
+G2L["e0"]["Position"] = UDim2.new(0.5, 0, 0.5, 0);
+G2L["e0"]["Name"] = [[Pane]];
 
 
 -- StarterGui.PowerShell.ProgressFrame.Pane.ActivityLabel
-G2L["e4"] = Instance.new("TextLabel", G2L["e1"]);
+G2L["e1"] = Instance.new("TextLabel", G2L["e0"]);
+G2L["e1"]["ZIndex"] = 101;
+G2L["e1"]["BorderSizePixel"] = 0;
+G2L["e1"]["TextSize"] = 14;
+G2L["e1"]["TextXAlignment"] = Enum.TextXAlignment.Left;
+G2L["e1"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
+G2L["e1"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
+G2L["e1"]["BackgroundTransparency"] = 1;
+G2L["e1"]["Size"] = UDim2.new(1, 0, 0.23, 0);
+G2L["e1"]["Text"] = [[]];
+G2L["e1"]["LayoutOrder"] = 1;
+G2L["e1"]["Name"] = [[ActivityLabel]];
+G2L["e1"]["Position"] = UDim2.new(0, 0, 0.04, 0);
+
+
+-- StarterGui.PowerShell.ProgressFrame.Pane.StatusLabel
+G2L["e2"] = Instance.new("TextLabel", G2L["e0"]);
+G2L["e2"]["ZIndex"] = 101;
+G2L["e2"]["BorderSizePixel"] = 0;
+G2L["e2"]["TextSize"] = 14;
+G2L["e2"]["TextXAlignment"] = Enum.TextXAlignment.Left;
+G2L["e2"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
+G2L["e2"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
+G2L["e2"]["BackgroundTransparency"] = 1;
+G2L["e2"]["Size"] = UDim2.new(1, 0, 0.23, 0);
+G2L["e2"]["Text"] = [[]];
+G2L["e2"]["LayoutOrder"] = 2;
+G2L["e2"]["Name"] = [[StatusLabel]];
+G2L["e2"]["Position"] = UDim2.new(0, 0, 0.27, 0);
+
+
+-- StarterGui.PowerShell.ProgressFrame.Pane.BarLabel
+G2L["e3"] = Instance.new("TextLabel", G2L["e0"]);
+G2L["e3"]["ZIndex"] = 101;
+G2L["e3"]["BorderSizePixel"] = 0;
+G2L["e3"]["TextSize"] = 14;
+G2L["e3"]["TextXAlignment"] = Enum.TextXAlignment.Left;
+G2L["e3"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
+G2L["e3"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
+G2L["e3"]["BackgroundTransparency"] = 1;
+G2L["e3"]["Size"] = UDim2.new(1, 0, 0.23, 0);
+G2L["e3"]["Text"] = [[]];
+G2L["e3"]["LayoutOrder"] = 3;
+G2L["e3"]["Name"] = [[BarLabel]];
+G2L["e3"]["Position"] = UDim2.new(0, 0, 0.5, 0);
+
+
+-- StarterGui.PowerShell.ProgressFrame.Pane.OperationLabel
+G2L["e4"] = Instance.new("TextLabel", G2L["e0"]);
 G2L["e4"]["ZIndex"] = 101;
 G2L["e4"]["BorderSizePixel"] = 0;
 G2L["e4"]["TextSize"] = 14;
@@ -2366,55 +2397,16 @@ G2L["e4"]["TextXAlignment"] = Enum.TextXAlignment.Left;
 G2L["e4"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
 G2L["e4"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
 G2L["e4"]["BackgroundTransparency"] = 1;
-G2L["e4"]["Size"] = UDim2.new(1, 0, 0, 18);
-G2L["e4"]["Text"] = [[ CommandPrompt]];
-G2L["e4"]["LayoutOrder"] = 1;
-G2L["e4"]["Name"] = [[ActivityLabel]];
+G2L["e4"]["Size"] = UDim2.new(1, 0, 0.23, 0);
+G2L["e4"]["Text"] = [[]];
+G2L["e4"]["LayoutOrder"] = 4;
+G2L["e4"]["Name"] = [[OperationLabel]];
+G2L["e4"]["Position"] = UDim2.new(0, 0, 0.73, 0);
 
 
--- StarterGui.PowerShell.ProgressFrame.Pane.StatusLabel
-G2L["e5"] = Instance.new("TextLabel", G2L["e1"]);
-G2L["e5"]["ZIndex"] = 101;
-G2L["e5"]["BorderSizePixel"] = 0;
-G2L["e5"]["TextSize"] = 14;
-G2L["e5"]["TextXAlignment"] = Enum.TextXAlignment.Left;
-G2L["e5"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
-G2L["e5"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
-G2L["e5"]["BackgroundTransparency"] = 1;
-G2L["e5"]["Size"] = UDim2.new(1, 0, 0, 18);
-G2L["e5"]["Text"] = [[   v]];
-G2L["e5"]["LayoutOrder"] = 2;
-G2L["e5"]["Name"] = [[StatusLabel]];
-
-
--- StarterGui.PowerShell.ProgressFrame.Pane.BarLabel
-G2L["e6"] = Instance.new("TextLabel", G2L["e1"]);
-G2L["e6"]["ZIndex"] = 101;
-G2L["e6"]["BorderSizePixel"] = 0;
-G2L["e6"]["TextSize"] = 14;
-G2L["e6"]["TextXAlignment"] = Enum.TextXAlignment.Left;
-G2L["e6"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
-G2L["e6"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
-G2L["e6"]["BackgroundTransparency"] = 1;
-G2L["e6"]["Size"] = UDim2.new(1, 0, 0, 18);
-G2L["e6"]["Text"] = [=[   [oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo]]=];
-G2L["e6"]["LayoutOrder"] = 3;
-G2L["e6"]["Name"] = [[BarLabel]];
-
-
--- StarterGui.PowerShell.ProgressFrame.Pane.OperationLabel
-G2L["e7"] = Instance.new("TextLabel", G2L["e1"]);
-G2L["e7"]["ZIndex"] = 101;
-G2L["e7"]["BorderSizePixel"] = 0;
-G2L["e7"]["TextSize"] = 14;
-G2L["e7"]["TextXAlignment"] = Enum.TextXAlignment.Left;
-G2L["e7"]["FontFace"] = Font.new([[rbxasset://fonts/families/Inconsolata.json]], Enum.FontWeight.Regular, Enum.FontStyle.Normal);
-G2L["e7"]["TextColor3"] = Color3.fromRGB(255, 255, 0);
-G2L["e7"]["BackgroundTransparency"] = 1;
-G2L["e7"]["Size"] = UDim2.new(1, 0, 0, 18);
-G2L["e7"]["Text"] = [[   100% complete]];
-G2L["e7"]["LayoutOrder"] = 4;
-G2L["e7"]["Name"] = [[OperationLabel]];
+-- StarterGui.PowerShell.ProgressFrame.UIAspectRatioConstraint
+G2L["e5"] = Instance.new("UIAspectRatioConstraint", G2L["dc"]);
+G2L["e5"]["AspectRatio"] = 6;
 
 
 
