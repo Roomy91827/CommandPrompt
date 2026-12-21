@@ -1,0 +1,345 @@
+-- Modules.WindowManager
+-- Dragging and resizing for the main window. Returns function(Ctx).
+--
+-- Everything is measured in the ScreenGui's own space (CommandPromptGUI.AbsolutePosition/AbsoluteSize),
+-- which is the same space InputObject.Position and MainFrame.AbsolutePosition use. The ScreenGui starts
+-- above the topbar inset, so using its bounds (not the camera viewport) is what lets the window reach
+-- the real top edge of the screen. Size and Position are written as scale so the window keeps its
+-- proportions when the screen changes size, and moves are applied once per frame.
+
+return function(Ctx)
+	local Gui = Ctx.CommandPromptGUI
+	local MainFrame = Ctx.MainFrame
+	local DragHandle = Ctx.DragHandle
+	local Handles = Ctx.ResizeHandles
+	local UserInputService = Ctx.UserInputService
+	local RunService = Ctx.RunService
+	local TweenService = Ctx.TweenService
+	local DropdownsFrame = Ctx.DropdownsFrame
+	local CanDrag = Ctx.CanDrag or function() return true end
+	local IsAnimating = Ctx.IsAnimating or function() return false end
+
+	local MinWidth = Ctx.MinWidth or 400
+	local MinHeight = Ctx.MinHeight or 400
+
+	-- The top edge/corners are thin so they don't steal clicks from the title bar buttons.
+	-- Set EnableTopHandles to false to go back to a drag-only top edge.
+	local EnableTopHandles = true
+	local TopEdgeThickness = 5
+	local TopCornerSize = 10
+
+	local Connections = {}
+
+	local function Track(Connection)
+		table.insert(Connections, Connection)
+		return Connection
+	end
+
+	-- Geometry ---------------------------------------------------------------------
+	local function GetBounds()
+		return Gui.AbsolutePosition, Gui.AbsoluteSize
+	end
+
+	-- Put the window's top-left corner at (Left, Top), in the same pixel space as AbsolutePosition
+	local function Place(Left, Top, Width, Height, WriteSize)
+		local Origin, Bounds = GetBounds()
+
+		if Bounds.X <= 0 or Bounds.Y <= 0 then
+			return
+		end
+
+		local Anchor = MainFrame.AnchorPoint
+
+		if WriteSize then
+			MainFrame.Size = UDim2.fromScale(Width / Bounds.X, Height / Bounds.Y)
+		end
+
+		MainFrame.Position = UDim2.fromScale(
+			(Left - Origin.X + Anchor.X * Width) / Bounds.X,
+			(Top - Origin.Y + Anchor.Y * Height) / Bounds.Y
+		)
+	end
+
+	-- Hover visuals on the resize handles ---------------------------------------------
+	local Hovered = {}
+	local HoverInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+	local function SetHandleVisual(Handle, On)
+		for _, Visual in ipairs(Handle:GetChildren()) do
+			if Visual:IsA("GuiObject") then
+				local Target
+
+				if Visual.Name == "Band" then
+					Target = On and 0.8 or 1
+				elseif string.find(Visual.Name, "Grip") then
+					Target = On and 0.05 or 0.5
+				else
+					Target = On and 0.05 or 1
+				end
+
+				TweenService:Create(Visual, HoverInfo, { BackgroundTransparency = Target }):Play()
+			end
+		end
+	end
+
+	-- Drag / resize state ----------------------------------------------------------------
+	local Mode = nil -- "Drag" | "Resize"
+	local ActiveInput = nil
+	local ActiveEnd = nil
+	local ActiveHandle = nil
+	local ResizeDirection = nil
+	local StartMouse = Vector2.zero
+	local PendingMouse = nil
+	local StartRect = nil
+
+	local function Finish()
+		if not Mode then
+			return
+		end
+
+		local WasResize = Mode == "Resize"
+		local Handle = ActiveHandle
+
+		Mode = nil
+		ActiveInput = nil
+		ActiveHandle = nil
+		ResizeDirection = nil
+		PendingMouse = nil
+
+		if ActiveEnd then
+			ActiveEnd:Disconnect()
+			ActiveEnd = nil
+		end
+
+		if Ctx.UnblockCameraInput then
+			Ctx.UnblockCameraInput()
+		end
+
+		if WasResize then
+			if Ctx.OnResizeEnd then
+				Ctx.OnResizeEnd()
+			end
+
+			if Handle and not Hovered[Handle] then
+				SetHandleVisual(Handle, false)
+			end
+		end
+	end
+
+	local function Begin(NewMode, Input, Handle, Direction)
+		if Mode or not CanDrag() or not MainFrame.Visible or IsAnimating() then
+			return
+		end
+
+		Mode = NewMode
+		ActiveInput = Input
+		ActiveHandle = Handle
+		ResizeDirection = Direction
+
+		StartMouse = Vector2.new(Input.Position.X, Input.Position.Y)
+		PendingMouse = StartMouse
+
+		local Position, Size = MainFrame.AbsolutePosition, MainFrame.AbsoluteSize
+
+		StartRect = {
+			Left = Position.X,
+			Top = Position.Y,
+			Right = Position.X + Size.X,
+			Bottom = Position.Y + Size.Y,
+		}
+
+		if Ctx.BlockCameraInput then
+			Ctx.BlockCameraInput()
+		end
+
+		if NewMode == "Resize" and DropdownsFrame then
+			-- Close any open builder-mode popups so they don't jump around mid-resize
+			for _, ParamButton in ipairs(DropdownsFrame:GetChildren()) do
+				local Popup = ParamButton:FindFirstChild("ScrollingFrame")
+
+				if Popup then
+					Popup.Visible = false
+				end
+			end
+		end
+
+		ActiveEnd = Input.Changed:Connect(function()
+			if Input.UserInputState == Enum.UserInputState.End
+				or Input.UserInputState == Enum.UserInputState.Cancel then
+				Finish()
+			end
+		end)
+	end
+
+	-- Applied once per frame with the newest pointer position, so the window never lags or stutters
+	local function Update()
+		if not Mode or not PendingMouse or not StartRect then
+			return
+		end
+
+		local Delta = PendingMouse - StartMouse
+		local Origin, Bounds = GetBounds()
+
+		local BoundsLeft, BoundsTop = Origin.X, Origin.Y
+		local BoundsRight, BoundsBottom = Origin.X + Bounds.X, Origin.Y + Bounds.Y
+
+		local Left, Top = StartRect.Left, StartRect.Top
+		local Right, Bottom = StartRect.Right, StartRect.Bottom
+
+		if Mode == "Drag" then
+			local Width, Height = Right - Left, Bottom - Top
+
+			Left = math.clamp(Left + Delta.X, BoundsLeft, math.max(BoundsLeft, BoundsRight - Width))
+			Top = math.clamp(Top + Delta.Y, BoundsTop, math.max(BoundsTop, BoundsBottom - Height))
+
+			Place(Left, Top, Width, Height, false)
+			return
+		end
+
+		-- Resize: every edge is clamped to the screen and to the minimum size
+		local MinW = math.min(MinWidth, Bounds.X)
+		local MinH = math.min(MinHeight, Bounds.Y)
+
+		if string.find(ResizeDirection, "Left") then
+			local Limit = math.max(BoundsLeft, StartRect.Right - MinW)
+			Left = math.clamp(StartRect.Left + Delta.X, BoundsLeft, Limit)
+		end
+
+		if string.find(ResizeDirection, "Right") then
+			local Limit = math.max(Left + MinW, BoundsRight)
+			Right = math.clamp(StartRect.Right + Delta.X, Left + MinW, Limit)
+		end
+
+		if string.find(ResizeDirection, "Top") then
+			local Limit = math.max(BoundsTop, StartRect.Bottom - MinH)
+			Top = math.clamp(StartRect.Top + Delta.Y, BoundsTop, Limit)
+		end
+
+		if string.find(ResizeDirection, "Bottom") then
+			local Limit = math.max(Top + MinH, BoundsBottom)
+			Bottom = math.clamp(StartRect.Bottom + Delta.Y, Top + MinH, Limit)
+		end
+
+		Place(Left, Top, Right - Left, Bottom - Top, true)
+	end
+
+	Track(RunService.RenderStepped:Connect(Update))
+
+	Track(UserInputService.InputChanged:Connect(function(Input)
+		if not Mode then
+			return
+		end
+
+		if Input.UserInputType == Enum.UserInputType.MouseMovement or Input == ActiveInput then
+			PendingMouse = Vector2.new(Input.Position.X, Input.Position.Y)
+		end
+	end))
+
+	-- Drag by the title bar -----------------------------------------------------------------
+	Track(DragHandle.InputBegan:Connect(function(Input)
+		if Input.UserInputType == Enum.UserInputType.MouseButton1
+			or Input.UserInputType == Enum.UserInputType.Touch then
+			Begin("Drag", Input)
+		end
+	end))
+
+	-- Resize handles ----------------------------------------------------------------------------
+	for Direction, Handle in pairs(Handles) do
+		local IsTop = string.find(Direction, "Top") ~= nil
+
+		if IsTop and not EnableTopHandles then
+			Handle.Visible = false
+			Handle.Active = false
+		else
+			Handle.Visible = true
+			Handle.Active = true
+
+			if Direction == "Top" then
+				Handle.AnchorPoint = Vector2.new(0.5, 0)
+				Handle.Position = UDim2.new(0.5, 0, 0, 0)
+				Handle.Size = UDim2.new(1, -2 * TopCornerSize, 0, TopEdgeThickness)
+			elseif Direction == "TopLeft" then
+				Handle.AnchorPoint = Vector2.new(0, 0)
+				Handle.Position = UDim2.new(0, 0, 0, 0)
+				Handle.Size = UDim2.fromOffset(TopCornerSize, TopCornerSize)
+			elseif Direction == "TopRight" then
+				Handle.AnchorPoint = Vector2.new(1, 0)
+				Handle.Position = UDim2.new(1, 0, 0, 0)
+				Handle.Size = UDim2.fromOffset(TopCornerSize, TopCornerSize)
+			end
+
+			Track(Handle.MouseEnter:Connect(function()
+				Hovered[Handle] = true
+				SetHandleVisual(Handle, true)
+			end))
+
+			Track(Handle.MouseLeave:Connect(function()
+				Hovered[Handle] = nil
+
+				if not (Mode == "Resize" and ActiveHandle == Handle) then
+					SetHandleVisual(Handle, false)
+				end
+			end))
+
+			SetHandleVisual(Handle, false)
+
+			Track(Handle.InputBegan:Connect(function(Input)
+				if Input.UserInputType == Enum.UserInputType.MouseButton1
+					or Input.UserInputType == Enum.UserInputType.Touch then
+					SetHandleVisual(Handle, true)
+					Begin("Resize", Input, Handle, Direction)
+				end
+			end))
+		end
+	end
+
+	-- Stop if the window disappears mid-gesture
+	Track(MainFrame:GetPropertyChangedSignal("Visible"):Connect(function()
+		if not MainFrame.Visible then
+			Finish()
+		end
+	end))
+
+	-- Keep the window on screen if the screen gets smaller
+	local function Fit()
+		if Mode or not CanDrag() or IsAnimating() or not MainFrame.Visible then
+			return
+		end
+
+		local Origin, Bounds = GetBounds()
+
+		if Bounds.X <= 0 or Bounds.Y <= 0 then
+			return
+		end
+
+		local Position, Size = MainFrame.AbsolutePosition, MainFrame.AbsoluteSize
+
+		local Width = math.min(Size.X, Bounds.X)
+		local Height = math.min(Size.Y, Bounds.Y)
+		local Left = math.clamp(Position.X, Origin.X, Origin.X + Bounds.X - Width)
+		local Top = math.clamp(Position.Y, Origin.Y, Origin.Y + Bounds.Y - Height)
+
+		if math.abs(Left - Position.X) > 0.5
+			or math.abs(Top - Position.Y) > 0.5
+			or math.abs(Width - Size.X) > 0.5
+			or math.abs(Height - Size.Y) > 0.5 then
+			Place(Left, Top, Width, Height, true)
+		end
+	end
+
+	Track(Gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit))
+
+	Track(Gui.Destroying:Connect(function()
+		Finish()
+
+		for _, Connection in ipairs(Connections) do
+			Connection:Disconnect()
+		end
+
+		table.clear(Connections)
+	end))
+
+	return {
+		Fit = Fit,
+	}
+end
