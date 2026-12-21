@@ -1,0 +1,171 @@
+-- Commands.Network
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local SendOutput = Ctx.SendOutput
+	local StatsA = Ctx.StatsA
+	local Util = Ctx.Util
+	local SendSuccess = Util.SendSuccess
+
+	return {
+		Alias = {"ping", "fps", "lag"},
+		CleanupOnDeath = false,
+
+		Args = {},
+		Description = "Gets your network and performance stats.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+			end,
+
+			Disconnect = function()
+			end,
+		},
+
+		Callback = function(Args)
+
+			local Ping = Player:GetNetworkPing() * 1000
+
+			local Memory = StatsA:GetTotalMemoryUsageMb()
+
+			local FPS = 0
+			local DeltaTime = RunService.RenderStepped:Wait()
+			FPS = math.round(1 / DeltaTime)
+
+			local ClassCounts = {}
+			local TotalInstances = 0
+
+			for _, Object in ipairs(game:GetDescendants()) do
+				TotalInstances += 1
+				local ClassName = Object.ClassName
+
+				if not ClassName or ClassName == "" then
+					ClassName = "Unknown"
+				end
+
+				ClassCounts[ClassName] = (ClassCounts[ClassName] or 0) + 1
+			end
+
+			local SortedClasses = {}
+
+			for ClassName in pairs(ClassCounts) do
+				table.insert(SortedClasses, ClassName)
+			end
+
+			table.sort(SortedClasses)
+
+			local PerformanceScore = 100
+
+			if Ping >= 1000 then
+				PerformanceScore -= 40
+			elseif Ping >= 500 then
+				PerformanceScore -= 35
+			elseif Ping >= 300 then
+				PerformanceScore -= 30
+			elseif Ping >= 200 then
+				PerformanceScore -= 24
+			elseif Ping >= 120 then
+				PerformanceScore -= 16
+			elseif Ping >= 60 then
+				PerformanceScore -= 8
+			end
+
+			if FPS < 10 then
+				PerformanceScore -= 35
+			elseif FPS < 20 then
+				PerformanceScore -= 28
+			elseif FPS < 30 then
+				PerformanceScore -= 20
+			elseif FPS < 45 then
+				PerformanceScore -= 12
+			elseif FPS < 60 then
+				PerformanceScore -= 5
+			end
+
+			if Memory >= 4000 then
+				PerformanceScore -= 25
+			elseif Memory >= 3000 then
+				PerformanceScore -= 20
+			elseif Memory >= 2000 then
+				PerformanceScore -= 15
+			elseif Memory >= 1500 then
+				PerformanceScore -= 10
+			elseif Memory >= 1000 then
+				PerformanceScore -= 5
+			end
+
+			PerformanceScore = math.clamp(PerformanceScore, 0, 100)
+
+			local OverallStatus
+			local DisplayColor = Color3.fromRGB(255, 0, 0):Lerp(
+				Color3.fromRGB(0, 255, 0),
+				math.clamp(PerformanceScore / 100, 0, 1)
+			)
+
+			if PerformanceScore >= 90 then
+				OverallStatus = "Excellent"
+			elseif PerformanceScore >= 80 then
+				OverallStatus = "Very good"
+			elseif PerformanceScore >= 70 then
+				OverallStatus = "Good"
+			elseif PerformanceScore >= 60 then
+				OverallStatus = "Okay"
+			elseif PerformanceScore >= 50 then
+				OverallStatus = "Bad"
+			elseif PerformanceScore >= 40 then
+				OverallStatus = "Horrible"
+			else
+				OverallStatus = "Unplayable"
+			end
+
+			SendOutput({
+				Type = Color3.fromRGB(100, 200, 255),
+				Text = "========== NETWORK DIAGNOSTICS =========="
+			})
+
+			SendSuccess("Ping: " .. math.round(Ping))
+
+			SendSuccess("FPS: " .. FPS)
+
+			SendSuccess("Memory: " .. string.format("%.2f", Memory) .. " MB")
+
+			SendOutput({
+				Type = DisplayColor,
+				Text = "Overall Status: " .. OverallStatus ..
+					" (" .. PerformanceScore .. "/100)"
+			})
+
+			SendOutput({
+				Type = Color3.fromRGB(100, 200, 255),
+				Text = "========== INSTANCE BREAKDOWN =========="
+			})
+
+			for _, ClassName in ipairs(SortedClasses) do
+				SendOutput({
+					Type = Color3.fromRGB(220, 220, 220),
+					Text = ClassName .. ": " .. ClassCounts[ClassName]
+				})
+			end
+
+			SendOutput({
+				Type = Color3.fromRGB(100, 200, 255),
+				Text = "=========================================="
+			})
+
+			SendOutput({
+				Type = Color3.fromRGB(220, 220, 220),
+				Text = "Total Instances: " .. TotalInstances
+			})
+
+			return {
+				Result = "Success",
+				Message = "Network diagnostics completed."
+			}
+
+		end,
+	}
+end

@@ -1,0 +1,503 @@
+-- Commands.AvoidCharacters
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local Workspace = Ctx.Workspace
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function AvoidCharacters(Distance, Toggle)
+
+		local Result = {}
+
+		local Data = CommandData.AvoidCharacters.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("AvoidCharacters isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			StoredValues.Active = false
+
+			Result.Result = "Success"
+			Result.Message = "AvoidCharacters disabled."
+
+			return Result
+		end
+
+		if not Distance or Distance <= 0 then
+			return Fail("Distance must be greater than zero.")
+		end
+
+		local Character = Player.Character
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player missing Character.")
+		end
+		local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+		if not Humanoid then
+			return Ctx.Util.FailCritical("Local player missing Humanoid.")
+		end
+		local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+		if not HumanoidRootPart then
+			return Ctx.Util.FailCritical("Local player missing HumanoidRootPart.")
+		end
+
+		if StoredValues.Active then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect(
+			Humanoid,
+			HumanoidRootPart,
+			Distance
+		)
+
+		for Name, Value in pairs(ConnectionData) do
+			StoredValues[Name] = Value
+		end
+
+		StoredValues.Distance = Distance
+		StoredValues.Active = true
+
+		Result.Result = "Success"
+		Result.Message = "AvoidCharacters enabled."
+
+		return Result
+	end
+
+	return {
+		Alias = {"avoid", "dodge"},
+		CleanupOnDeath = true,
+		Hidden = false,
+
+		Args = {
+			{Name = "Distance", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"},
+		},
+
+		Overrides = {
+			"Orbit",
+		},
+
+		Description = "Avoids nearby characters using adaptive movement.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function(Humanoid, HumanoidRootPart, Distance)
+				local RunService = game:GetService("RunService")
+				local Workspace = game:GetService("Workspace")
+
+				Distance = math.max(tonumber(Distance) or 1, 1)
+
+				local Character = Humanoid.Parent
+				local TrackedHumanoids = {}
+				local Connections = {}
+
+				local CurrentDirection = nil
+				local DirectionAge = 0
+
+				local DirectionCommitment = 0.18
+				local PredictionHorizon = 0.75
+				local SafetyMargin = 3
+
+				local RayParams = RaycastParams.new()
+				RayParams.FilterType = Enum.RaycastFilterType.Exclude
+				RayParams.FilterDescendantsInstances = {Character}
+				RayParams.IgnoreWater = true
+
+				local OverlapParams = OverlapParams.new()
+				OverlapParams.FilterType = Enum.RaycastFilterType.Exclude
+				OverlapParams.FilterDescendantsInstances = {Character}
+
+				local Directions = {}
+
+				for Index = 1, 64 do
+					local Angle = (Index / 64) * math.pi * 2
+
+					table.insert(Directions, Vector3.new(
+						math.cos(Angle),
+						0,
+						math.sin(Angle)
+						))
+				end
+
+				local function RegisterHumanoid(Object)
+					if not Object:IsA("Humanoid") then
+						return
+					end
+
+					if Object == Humanoid then
+						return
+					end
+
+					local Model = Object.Parent
+
+					if Model and Model:IsA("Model") then
+						TrackedHumanoids[Object] = Model
+					end
+				end
+
+				for _, Object in ipairs(Workspace:GetDescendants()) do
+					RegisterHumanoid(Object)
+				end
+
+				table.insert(Connections, Workspace.DescendantAdded:Connect(
+					RegisterHumanoid
+					))
+
+				table.insert(Connections, Workspace.DescendantRemoving:Connect(
+					function(Object)
+						if Object:IsA("Humanoid") then
+							TrackedHumanoids[Object] = nil
+						end
+					end
+					))
+
+				local function GetThreats(Position, MyVelocity)
+					local Threats = {}
+
+					for EnemyHumanoid, Model in pairs(TrackedHumanoids) do
+						if not EnemyHumanoid.Parent
+							or EnemyHumanoid.Health <= 0
+							or not Model.Parent then
+							TrackedHumanoids[EnemyHumanoid] = nil
+							continue
+						end
+
+						local EnemyRoot = Model:FindFirstChild("HumanoidRootPart")
+
+						if not EnemyRoot or not EnemyRoot:IsA("BasePart") then
+							continue
+						end
+
+						local EnemyPosition = EnemyRoot.Position
+						local EnemyVelocity = EnemyRoot.AssemblyLinearVelocity
+
+						local RelativePosition = EnemyPosition - Position
+						local RelativeVelocity = EnemyVelocity - MyVelocity
+
+						local CurrentDistance = RelativePosition.Magnitude
+
+						local VelocitySquared = RelativeVelocity:Dot(RelativeVelocity)
+
+						local ClosestTime = 0
+
+						if VelocitySquared > 0.01 then
+							ClosestTime = math.clamp(
+								-RelativePosition:Dot(RelativeVelocity) / VelocitySquared,
+								0,
+								PredictionHorizon
+							)
+						end
+
+						local ClosestDistance = (
+							RelativePosition + RelativeVelocity * ClosestTime
+						).Magnitude
+
+						local ClosingSpeed = 0
+
+						if CurrentDistance > 0.01 then
+							ClosingSpeed = math.max(
+								-RelativeVelocity:Dot(RelativePosition.Unit),
+								0
+							)
+						end
+
+						if CurrentDistance <= Distance
+							or ClosestDistance <= Distance
+							and ClosestTime > 0 then
+
+							table.insert(Threats, {
+								Position = EnemyPosition,
+								Velocity = EnemyVelocity,
+								ClosingSpeed = ClosingSpeed,
+								ClosestTime = ClosestTime,
+								Distance = CurrentDistance,
+								ClosestDistance = ClosestDistance,
+							})
+						end
+					end
+
+					return Threats
+				end
+
+				local function GetRisk(Position, MyVelocity, Threats)
+					local MinimumDistance = math.huge
+					local TotalDistance = 0
+
+					for _, Enemy in ipairs(Threats) do
+						local RelativePosition = Enemy.Position - Position
+						local RelativeVelocity = Enemy.Velocity - MyVelocity
+
+						local VelocitySquared = RelativeVelocity:Dot(RelativeVelocity)
+
+						local ClosestTime = 0
+
+						if VelocitySquared > 0.01 then
+							ClosestTime = math.clamp(
+								-RelativePosition:Dot(RelativeVelocity) / VelocitySquared,
+								0,
+								PredictionHorizon
+							)
+						end
+
+						local PredictedDistance = (
+							RelativePosition + RelativeVelocity * ClosestTime
+						).Magnitude
+
+						MinimumDistance = math.min(
+							MinimumDistance,
+							PredictedDistance
+						)
+
+						TotalDistance += PredictedDistance
+					end
+
+					if #Threats == 0 then
+						return math.huge, math.huge
+					end
+
+					return MinimumDistance, TotalDistance / #Threats
+				end
+
+				local function ScoreDirection(Direction, StepDistance, Position, MyVelocity, Threats)
+					local TargetPosition = Position + Direction * StepDistance
+
+					local MinimumDistance, AverageDistance = GetRisk(
+						TargetPosition,
+						MyVelocity,
+						Threats
+					)
+
+					return MinimumDistance * 0.7 + AverageDistance * 0.3,
+					MinimumDistance
+				end
+
+				local function TryDestination(Position, Direction, StepDistance)
+					local TargetPosition = Position + Direction * StepDistance
+
+					local BoundsSize = Vector3.new(4, 5, 4)
+					local BoundsPosition = TargetPosition + Vector3.new(0, 1.5, 0)
+
+					local RayDirection = TargetPosition - Position
+
+					local Hit = Workspace:Raycast(
+						Position,
+						RayDirection,
+						RayParams
+					)
+
+					if Hit then
+						return false
+					end
+
+					local Parts = Workspace:GetPartBoundsInBox(
+						CFrame.new(BoundsPosition),
+						BoundsSize,
+						OverlapParams
+					)
+
+					if #Parts > 0 then
+						return false
+					end
+
+					local GroundHit = Workspace:Raycast(
+						TargetPosition + Vector3.new(0, 2, 0),
+						Vector3.new(0, -10, 0),
+						RayParams
+					)
+
+					if not GroundHit then
+						return false
+					end
+
+					local HeightDifference = TargetPosition.Y - GroundHit.Position.Y
+
+					if HeightDifference < 1 or HeightDifference > 6 then
+						return false
+					end
+
+					return true
+				end
+
+
+				local function FindEscapeDirection(Position, MyVelocity, Threats, StepDistance)
+					local Candidates = {}
+
+					for _, Direction in ipairs(Directions) do
+						local Score, MinimumDistance = ScoreDirection(
+							Direction,
+							StepDistance,
+							Position,
+							MyVelocity,
+							Threats
+						)
+
+						table.insert(Candidates, {
+							Direction = Direction,
+							Score = Score,
+							MinimumDistance = MinimumDistance,
+						})
+					end
+
+					table.sort(Candidates, function(A, B)
+						return A.Score > B.Score
+					end)
+
+					for _, Candidate in ipairs(Candidates) do
+						if TryDestination(
+							Position,
+							Candidate.Direction,
+							StepDistance
+							) then
+							return Candidate.Direction
+						end
+					end
+
+					return nil
+				end
+
+
+				table.insert(Connections, RunService.PreSimulation:Connect(
+					function(DeltaTime)
+						if not Humanoid.Parent
+							or not HumanoidRootPart.Parent
+							or Humanoid.Health <= 0 then
+							return
+						end
+
+						if Humanoid.SeatPart or Humanoid.Sit then
+							Humanoid.Sit = false
+							Humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+							CurrentDirection = nil
+							return
+						end
+
+						local Position = HumanoidRootPart.Position
+						local MyVelocity = HumanoidRootPart.AssemblyLinearVelocity
+
+						local Threats = GetThreats(Position, MyVelocity)
+
+						if #Threats == 0 then
+							CurrentDirection = nil
+							DirectionAge = 0
+							return
+						end
+
+						local MaximumClosingSpeed = 0
+						local MinimumTimeToClosest = PredictionHorizon
+
+						for _, Enemy in ipairs(Threats) do
+							MaximumClosingSpeed = math.max(
+								MaximumClosingSpeed,
+								Enemy.ClosingSpeed
+							)
+
+							MinimumTimeToClosest = math.min(
+								MinimumTimeToClosest,
+								Enemy.ClosestTime
+							)
+						end
+
+						local UrgencyMultiplier = 1
+
+						if MinimumTimeToClosest < 0.2 then
+							UrgencyMultiplier = 2
+						elseif MinimumTimeToClosest < 0.4 then
+							UrgencyMultiplier = 1.5
+						end
+
+						local MovementSpeed = (
+							14 + MaximumClosingSpeed * 1.6
+						) * UrgencyMultiplier
+
+						local StepDistance = MovementSpeed * DeltaTime
+
+						StepDistance = math.clamp(
+							StepDistance,
+							0.2,
+							math.max(Distance * 0.2, 1)
+						)
+
+						DirectionAge += DeltaTime
+
+						local ShouldRecalculate = CurrentDirection == nil
+							or DirectionAge >= DirectionCommitment
+
+						if CurrentDirection and not ShouldRecalculate then
+							local CurrentRisk = GetRisk(
+								Position,
+								MyVelocity,
+								Threats
+							)
+
+							local NewRisk = GetRisk(
+								Position + CurrentDirection * StepDistance,
+								MyVelocity,
+								Threats
+							)
+
+							if NewRisk < CurrentRisk - 0.5
+								or not TryDestination(
+									Position,
+									CurrentDirection,
+									StepDistance
+								) then
+								ShouldRecalculate = true
+							end
+						end
+
+						if ShouldRecalculate then
+							CurrentDirection = FindEscapeDirection(
+								Position,
+								MyVelocity,
+								Threats,
+								StepDistance
+							)
+
+							DirectionAge = 0
+						end
+
+						if CurrentDirection then
+							if TryDestination(
+								Position,
+								CurrentDirection,
+								StepDistance
+								) then
+								HumanoidRootPart.CFrame +=
+									CurrentDirection * StepDistance
+							else
+								CurrentDirection = nil
+							end
+						end
+					end
+					))
+
+				return Connections
+			end,
+
+			Disconnect = function(StoredValues)
+				for _, Connection in pairs(StoredValues) do
+					if typeof(Connection) == "RBXScriptConnection" then
+						Connection:Disconnect()
+					end
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return AvoidCharacters(Args[1], Args[2])
+		end,
+	}
+end

@@ -1,0 +1,52 @@
+-- Commands.FieldOfView
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Lighting = Ctx.Lighting
+	local Player = Ctx.Player
+	local Enforcer = require(Ctx.Modules.Enforcer)(Ctx)
+
+	local Command = Enforcer.Make("FieldOfView", "Field of view", {
+		Mode = "Camera",
+		Get = function()
+			local Camera = workspace.CurrentCamera
+			return Camera and Camera.FieldOfView or 70
+		end,
+		Set = function(Value)
+			local Camera = workspace.CurrentCamera
+			if Camera then
+				Camera.FieldOfView = Value
+			end
+		end,
+		Validate = function(Value)
+			if Value < 1 or Value > 120 then
+				return false, "Field of view must be between 1 and 120."
+			end
+			return true
+		end,
+		Message = function(Value)
+			return "Field of view set to " .. Value .. "."
+		end,
+	})
+
+	return {
+		Alias = {"fov", "setfov", "camerafov"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Value", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Locks your camera field of view (1-120).",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = Command.Disconnect,
+		},
+
+		Callback = function(Args)
+			return Command.Run(Args[1], Args[2])
+		end,
+	}
+end

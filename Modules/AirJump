@@ -1,0 +1,67 @@
+-- Commands.AirJump
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local UserInputService = Ctx.UserInputService
+	local Util = Ctx.Util
+	local Succeed, Fail = Util.Succeed, Util.Fail
+
+	local function Disconnect(StoredValues)
+		if StoredValues.Connection then
+			StoredValues.Connection:Disconnect()
+		end
+
+		table.clear(StoredValues)
+	end
+
+	local function AirJump(Toggle)
+		local StoredValues = CommandData.AirJump.Data.StoredValues
+
+		if not Toggle then
+			if not StoredValues.Active then
+				return Fail("AirJump isn't active.")
+			end
+
+			Disconnect(StoredValues)
+			return Succeed("AirJump disabled.")
+		end
+
+		if StoredValues.Active then
+			Disconnect(StoredValues)
+		end
+
+		StoredValues.Connection = UserInputService.JumpRequest:Connect(function()
+			local Humanoid = Util.GetHumanoid(Player)
+
+			if Humanoid and Humanoid.Health > 0 then
+				Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
+		end)
+
+		StoredValues.Active = true
+
+		return Succeed("AirJump enabled. Jump while in the air to keep jumping.")
+	end
+
+	return {
+		Alias = {"airjump", "multijump", "ijump", "doublejump"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Lets you jump again while in the air.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = Disconnect,
+		},
+
+		Callback = function(Args)
+			return AirJump(Args[1])
+		end,
+	}
+end

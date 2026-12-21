@@ -1,0 +1,63 @@
+-- Commands.JoinGame
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local ExecutionType = Ctx.ExecutionType
+	local Player = Ctx.Player
+	local TeleportService = Ctx.TeleportService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function JoinGame(Player, PlaceId)
+
+		local Result = {}
+
+		if ExecutionType == "Studio" then
+			return Fail("This command can't be used in studio for obvious reasons.")
+		end
+
+		local Success, AResult = pcall(function()
+
+			return TeleportService:Teleport(PlaceId, Player)
+		end)
+
+		if not Success then
+			return Ctx.Util.FailCritical("Failed to join place: " .. tostring(AResult))
+		end
+
+		Result.Result = "Success"
+		Result.Message = "Teleporting to place: " .. PlaceId
+
+		return Result
+
+	end
+
+	return {
+		Alias = {"place", "joinplace"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "PlaceId", Type = "Number"},
+		},
+		Description = "Joins a game by PlaceId",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+
+
+			end,
+
+			Disconnect = function()
+
+
+			end,
+		},
+
+		Callback = function(Args)
+			return JoinGame(Player, Args[1])
+		end,
+	}
+end

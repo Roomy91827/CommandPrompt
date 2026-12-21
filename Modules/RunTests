@@ -1,0 +1,126 @@
+-- Commands.RunTests (Roblox Studio only)
+-- Runs the automated tests in the PowerShell.Tests folder from inside CommandPrompt, so they use the real Ctx,
+-- the real argument parser, and your real character. Type `runtests` in the prompt.
+--
+-- Extras for automation (Studio): set the attribute RunTests = true on the PowerShell ScreenGui to start a run,
+-- and TestFilter = "text" to run only tests whose "Suite > Name" contains that text.
+
+return function(Ctx)
+	local Util = Ctx.Util
+	local Gui = Ctx.CommandPromptGUI
+	local Running = false
+
+	local Suites = { "Registry", "Arguments", "Commands", "Aliases", "Cleanup", "Failures" }
+
+	local function Report(Results)
+		print("[TESTS] ========== REPORT ==========")
+
+		for _, Failure in ipairs(Results.Failures) do
+			print("[TESTS] FAIL " .. Failure.Name .. "\n        " .. string.gsub(Failure.Message, "\n", "\n        "))
+		end
+
+		print(string.format("[TESTS] %d passed, %d failed, %d total in %.1fs", Results.Passed, Results.Failed, Results.Total, Results.Seconds))
+	end
+
+	local function Run()
+		if Ctx.ExecutionType ~= "Studio" then
+			return Util.Fail("Tests only run in Roblox Studio.")
+		end
+
+		if Running then
+			return Util.Fail("Tests are already running.")
+		end
+
+		local Folder = Gui:FindFirstChild("Tests")
+
+		if not Folder then
+			return Util.Fail("The Tests folder is missing from the PowerShell ScreenGui.")
+		end
+
+		if not (Ctx.Player.Character and Ctx.Player.Character:FindFirstChild("HumanoidRootPart")) then
+			return Util.FailCritical("Tests need your character to be spawned.")
+		end
+
+		Running = true
+
+		-- The suites run every command and every failure, so keep them quiet
+		Ctx.SetSoundsMuted(true)
+
+		local Success, Results = pcall(function()
+			local T = require(Folder.Framework)()
+			local E = require(Folder.Support)(Ctx, T)
+
+			for _, Name in ipairs(Suites) do
+				require(Folder[Name])(Ctx, T, E)
+			end
+
+			E.Snapshot()
+
+			local Run = T.run({
+				Filter = Gui:GetAttribute("TestFilter"),
+				Before = E.Reset,
+				After = E.Reset,
+				OnResult = function(Name, Passed, Message, Seconds)
+					if Passed then
+						print(string.format("[TESTS] PASS %s (%.1fs)", Name, Seconds))
+					else
+						print(string.format("[TESTS] FAIL %s (%.1fs)", Name, Seconds))
+					end
+				end,
+			})
+
+			E.Reset()
+
+			return Run
+		end)
+
+		Running = false
+
+		Ctx.SetSoundsMuted(false)
+
+		if not Success then
+			print("[TESTS] the test run crashed: " .. tostring(Results))
+			return Util.FailCritical("The test run crashed: " .. tostring(Results))
+		end
+
+		Report(Results)
+
+		if Results.Failed > 0 then
+			for _, Failure in ipairs(Results.Failures) do
+				Util.SendError(Failure.Name .. ": " .. string.gsub(string.sub(Failure.Message, 1, 300), "\n", " "), "CriticalError")
+			end
+
+			return Util.FailCritical(string.format("%d of %d tests failed (%d passed).", Results.Failed, Results.Total, Results.Passed))
+		end
+
+		return Util.Succeed(string.format("All %d tests passed in %.1fs.", Results.Total, Results.Seconds))
+	end
+
+	if Ctx.ExecutionType == "Studio" then
+		Gui:GetAttributeChangedSignal("RunTests"):Connect(function()
+			if Gui:GetAttribute("RunTests") then
+				Gui:SetAttribute("RunTests", nil)
+				task.spawn(Ctx.ExecuteCommand, "runtests")
+			end
+		end)
+	end
+
+	return {
+		Alias = { "tests", "selftest" },
+		CleanupOnDeath = false,
+		NoLucky = true,
+
+		Args = {},
+		Description = "Runs the automated test suite (Roblox Studio only).",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = function() end,
+		},
+
+		Callback = function()
+			return Run()
+		end,
+	}
+end

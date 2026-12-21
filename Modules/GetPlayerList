@@ -1,0 +1,58 @@
+-- Commands.GetPlayerList
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Player = Ctx.Player
+	local Players = Ctx.Players
+	local Util = Ctx.Util
+	local Succeed = Util.Succeed
+	local SendInfo = Util.SendInfo
+
+	local function GetPlayerList()
+
+		local Result = {}
+		local PlayerList = {}
+
+		for _, Player in ipairs(Players:GetPlayers()) do
+			local Info = {}
+			Info.Name = Player.Name
+			Info.DisplayName = Player.DisplayName
+			table.insert(PlayerList, Info)
+		end
+
+		for _, InfoTable in PlayerList do
+			SendInfo("Name: "..InfoTable.Name.." - DisplayName: "..InfoTable.DisplayName)
+		end
+
+		return Succeed("Player list shown.")
+
+	end
+
+	return {
+		Alias = {"players", "playerlist", "getplayers"},
+		CleanupOnDeath = false,
+
+		Args = {
+		},
+		Description = "Gets a list of players.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+
+
+			end,
+
+			Disconnect = function()
+
+
+			end,
+		},
+
+		Callback = function(Args)
+			return GetPlayerList()
+		end,
+	}
+end

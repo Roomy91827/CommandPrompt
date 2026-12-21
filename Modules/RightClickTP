@@ -1,0 +1,200 @@
+-- Commands.RightClickTP
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local RCTPButton = Ctx.RCTPButton
+	local UserInputService = Ctx.UserInputService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+	local Keybinds = Ctx.Keybinds
+
+	-- A gamepad press aims at the centre of the screen; a key or mouse button teleports to the cursor
+	local function IsPad(Input)
+		return string.find(Input.UserInputType.Name, "^Gamepad") ~= nil
+	end
+
+	local function RightClickTP(Player, Toggle)
+
+		local Result = {}
+
+		local Data = CommandData.RightClickTP.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+
+				return Fail("RightClickTP isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "RightClickTP disabled."
+			StoredValues.Active = false
+			return Result
+		end
+
+		if StoredValues.ButtonConnection
+			or StoredValues.TouchConnection
+			or StoredValues.InputConnection then
+
+			Data.Disconnect(StoredValues)
+		end
+
+		Data.Connect(Player)
+
+		Result.Result = "Success"
+		Result.Message = "RightClickTP enabled."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"rctp", "clicktp", "clickteleport", "rightclickteleport"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Teleports you to your cursor when the Right Click Teleport key is pressed (Right Mouse by default, L2 on a gamepad, change them in Settings).",
+
+		Data = {
+			StoredValues = {},
+
+
+			Connect = function(Player)
+
+				local StoredValues = CommandData.RightClickTP.Data.StoredValues
+				local Mouse = Player:GetMouse()
+
+				local function TeleportToPosition(Position)
+					local Character = Player.Character
+					local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+
+					if not Root then
+						return
+					end
+
+					Root.CFrame = CFrame.new(Position + Vector3.new(0, 3, 0))
+				end
+
+				local function TeleportToAim()
+					local Camera = workspace.CurrentCamera
+					if not Camera then
+						return
+					end
+
+					local Center = Camera.ViewportSize / 2
+					local Ray = Camera:ViewportPointToRay(Center.X, Center.Y)
+
+					local Params = RaycastParams.new()
+					Params.FilterType = Enum.RaycastFilterType.Exclude
+					Params.FilterDescendantsInstances = {Player.Character}
+
+					local Hit = workspace:Raycast(
+						Ray.Origin,
+						Ray.Direction * 10000,
+						Params
+					)
+
+					if Hit then
+						TeleportToPosition(Hit.Position)
+					end
+				end
+
+				if UserInputService.TouchEnabled and not UserInputService.GamepadEnabled then
+
+					local Armed = false
+
+					RCTPButton.Visible = true
+
+					StoredValues.ButtonConnection = RCTPButton.Activated:Connect(function()
+						Armed = not Armed
+
+						RCTPButton.BackgroundColor3 = Armed
+							and Color3.fromRGB(50, 150, 100)
+							or Color3.fromRGB(35, 35, 35)
+					end)
+
+					StoredValues.TouchConnection = UserInputService.TouchTapInWorld:Connect(
+						function(Position, ProcessedByUI)
+							if not Armed or ProcessedByUI then
+								return
+							end
+
+							local Camera = workspace.CurrentCamera
+							if not Camera then
+								return
+							end
+
+							local Ray1 = Camera:ViewportPointToRay(Position.X, Position.Y)
+
+							local Params = RaycastParams.new()
+							Params.FilterType = Enum.RaycastFilterType.Exclude
+							Params.FilterDescendantsInstances = {Player.Character}
+
+							local Hit = workspace:Raycast(
+								Ray1.Origin,
+								Ray1.Direction * 10000,
+								Params
+							)
+
+							if Hit then
+								TeleportToPosition(Hit.Position)
+							end
+						end
+					)
+
+				else
+
+					RCTPButton.Visible = false
+
+					StoredValues.InputConnection = UserInputService.InputBegan:Connect(
+						function(Input, GameProcessed)
+
+							if GameProcessed or UserInputService:GetFocusedTextBox() then
+								return
+							end
+
+							if Keybinds.Matches("RightClickTP", Input) and not IsPad(Input) then
+								TeleportToPosition(Mouse.Hit.Position)
+
+							elseif Keybinds.Matches("RightClickTP", Input) then
+								TeleportToAim()
+							end
+						end
+					)
+				end
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.ButtonConnection then
+					StoredValues.ButtonConnection:Disconnect()
+				end
+
+				if StoredValues.TouchConnection then
+					StoredValues.TouchConnection:Disconnect()
+				end
+
+				if StoredValues.InputConnection then
+					StoredValues.InputConnection:Disconnect()
+				end
+
+				RCTPButton.Visible = false
+				RCTPButton.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+
+				table.clear(StoredValues)
+			end,
+
+		},
+
+		Callback = function(Args)
+			return RightClickTP(Player, Args[1])
+		end,
+	}
+end

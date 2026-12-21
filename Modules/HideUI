@@ -1,0 +1,91 @@
+-- Commands.HideUI
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local CommandPromptGUI = Ctx.CommandPromptGUI
+	local Player = Ctx.Player
+	local Util = Ctx.Util
+	local Succeed, Fail = Util.Succeed, Util.Fail
+	local StarterGui = game:GetService("StarterGui")
+
+	local function Disconnect(StoredValues)
+		for Gui in pairs(StoredValues.Guis or {}) do
+			if Gui.Parent then
+				Gui.Enabled = true
+			end
+		end
+
+		for CoreType, WasEnabled in pairs(StoredValues.Core or {}) do
+			pcall(function()
+				StarterGui:SetCoreGuiEnabled(CoreType, WasEnabled)
+			end)
+		end
+
+		table.clear(StoredValues)
+	end
+
+	local function HideUI(Toggle)
+		local StoredValues = CommandData.HideUI.Data.StoredValues
+
+		if not Toggle then
+			if not StoredValues.Active then
+				return Fail("HideUI isn't active.")
+			end
+
+			Disconnect(StoredValues)
+			return Succeed("UI restored.")
+		end
+
+		if StoredValues.Active then
+			return Fail("HideUI is already active.")
+		end
+
+		StoredValues.Guis = {}
+		StoredValues.Core = {}
+
+		local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
+
+		if PlayerGui then
+			for _, Gui in ipairs(PlayerGui:GetChildren()) do
+				if Gui:IsA("ScreenGui") and Gui ~= CommandPromptGUI and Gui.Enabled then
+					StoredValues.Guis[Gui] = true
+					Gui.Enabled = false
+				end
+			end
+		end
+
+		for _, CoreType in ipairs(Enum.CoreGuiType:GetEnumItems()) do
+			if CoreType ~= Enum.CoreGuiType.All then
+				pcall(function()
+					StoredValues.Core[CoreType] = StarterGui:GetCoreGuiEnabled(CoreType)
+					StarterGui:SetCoreGuiEnabled(CoreType, false)
+				end)
+			end
+		end
+
+		StoredValues.Active = true
+
+		return Succeed("UI hidden. Run hideui false to bring it back.")
+	end
+
+	return {
+		Alias = {"hideui", "nogui", "cinematic", "screenshotmode"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Hides all other UI (including Roblox's) for clean screenshots.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = Disconnect,
+		},
+
+		Callback = function(Args)
+			return HideUI(Args[1])
+		end,
+	}
+end

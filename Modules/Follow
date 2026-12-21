@@ -1,0 +1,243 @@
+-- Commands.Follow
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local LastCommandInfo = Ctx.LastCommandInfo
+	local Player = Ctx.Player
+	local Players = Ctx.Players
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function Follow(Player, OtherPlayer, Toggle, WallCheck, Dynamic)
+
+		local Result = {}
+
+		local Character = Player.Character
+		local HumanoidRootPart = Character and Character:FindFirstChild("HumanoidRootPart")
+
+		local Data = CommandData.Follow.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("Follow isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "Follow disabled."
+			StoredValues.Active = false
+			return Result
+		end
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no Character.")
+		end
+		if not HumanoidRootPart then
+			return Ctx.Util.FailCritical("Local player missing HumanoidRootPart.")
+		end
+
+		if OtherPlayer == Player then
+			return Fail("You cannot follow yourself.")
+		end
+
+		local OtherCharacter = OtherPlayer.Character
+		if not OtherCharacter then
+			return Ctx.Util.FailCritical("Target player has no Character.")
+		end
+		local OtherHumanoidRootPart = OtherCharacter:FindFirstChild("HumanoidRootPart")
+
+		if not OtherHumanoidRootPart then
+			return Ctx.Util.FailCritical("Target player missing HumanoidRootPart.")
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect(HumanoidRootPart, OtherPlayer, WallCheck, Dynamic)
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.HumanoidRootPart = HumanoidRootPart
+		StoredValues.OtherPlayer = OtherPlayer
+
+		Result.Result = "Success"
+		Result.Message = "Following " .. OtherPlayer.Name .. "."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"pointtowards", "aim", "point"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "OtherPlayer", Type = "Player"},
+			{Name = "Toggle", Type = "Boolean"},
+			{Name = "WallCheck", Type = "Boolean"}
+		},
+
+		Description = "Points the character towards another player. (This can be very buggy if used the wrong way.)",
+
+		Overrides = {
+			"Orbit",
+			"Fly",
+			"Freecam"
+		},
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function(HumanoidRootPart, OtherPlayer, WallCheck, Dynamic)
+
+				local Result = {}
+
+				local DynamicTarget = Dynamic == true
+				local RaycastParams = RaycastParams.new()
+				RaycastParams.FilterType = Enum.RaycastFilterType.Exclude
+				RaycastParams.FilterDescendantsInstances = {
+					HumanoidRootPart.Parent
+				}
+
+				local Connection = RunService.Heartbeat:Connect(function()
+
+					if not HumanoidRootPart.Parent then
+						return
+					end
+
+					if DynamicTarget then
+
+						local NearestPlayer = nil
+						local NearestDistance = math.huge
+
+						for _, Candidate in ipairs(Players:GetPlayers()) do
+
+							if Candidate ~= Player then
+
+								local Character = Candidate.Character
+								local CandidateRoot = Character and Character:FindFirstChild("HumanoidRootPart")
+								local CandidateHumanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+
+								if CandidateRoot and CandidateHumanoid
+									and CandidateHumanoid.Health > 0
+									and CandidateRoot.Position.Y >= -500 then
+
+									local Distance = (CandidateRoot.Position - HumanoidRootPart.Position).Magnitude
+
+									if Distance < NearestDistance then
+
+										local Visible = true
+
+										if WallCheck then
+
+											local Direction = CandidateRoot.Position - HumanoidRootPart.Position
+
+											RaycastParams.FilterDescendantsInstances = {
+												HumanoidRootPart.Parent,
+												Character
+											}
+
+											local RaycastResult = workspace:Raycast(
+												HumanoidRootPart.Position,
+												Direction,
+												RaycastParams
+											)
+
+											Visible = RaycastResult == nil
+										end
+
+										if Visible then
+											NearestDistance = Distance
+											NearestPlayer = Candidate
+										end
+									end
+								end
+							end
+						end
+
+						OtherPlayer = NearestPlayer
+					end
+
+					if not OtherPlayer then
+						return
+					end
+
+					local OtherCharacter = OtherPlayer.Character
+					if not OtherCharacter then
+						return
+					end
+
+					local OtherHumanoidRootPart = OtherCharacter:FindFirstChild("HumanoidRootPart")
+					local OtherHumanoid = OtherCharacter:FindFirstChild("Humanoid")
+
+					if not (OtherHumanoidRootPart and OtherHumanoid) then
+						return
+					end
+
+					local TargetPosition = OtherHumanoidRootPart.Position
+
+					if TargetPosition.Y < -500 then
+						return
+					end
+
+					if OtherHumanoid.Health <= 0 then
+						return
+					end
+
+					if WallCheck then
+
+						RaycastParams.FilterDescendantsInstances = {
+							HumanoidRootPart.Parent,
+							OtherCharacter
+						}
+
+						local Direction = TargetPosition - HumanoidRootPart.Position
+						local RaycastResult = workspace:Raycast(
+							HumanoidRootPart.Position,
+							Direction,
+							RaycastParams
+						)
+
+						if RaycastResult then
+							return
+						end
+					end
+
+					HumanoidRootPart.CFrame = CFrame.lookAt(
+						HumanoidRootPart.Position,
+						Vector3.new(
+							TargetPosition.X,
+							HumanoidRootPart.Position.Y,
+							TargetPosition.Z
+						)
+					)
+
+				end)
+
+				Result.Connection = Connection
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				local Connection = StoredValues.Connection
+
+				if Connection then
+					Connection:Disconnect()
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return Follow(Player, Args[1], Args[2], Args[3], Args.Dynamic ~= nil and Args.Dynamic[1] == true)
+		end,
+	}
+end

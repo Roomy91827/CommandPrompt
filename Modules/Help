@@ -1,0 +1,55 @@
+-- Commands.Help
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Util = Ctx.Util
+	local SendInfo = Util.SendInfo
+
+	return {
+		Alias = {"cmds", "commands", "h"},
+		CleanupOnDeath = false,
+
+		Args = {
+
+		},
+		Description = "Displays a list of available commands.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function()
+
+			end,
+			Disconnect = function()
+
+			end,
+		},
+
+		Callback = function()
+			SendInfo("Available commands:")
+
+			for Name, Command in pairs(CommandData) do
+				if Command.Hidden then continue end
+				local Aliases = table.concat(
+					Command.Alias or {},
+					", "
+				)
+
+				SendInfo(Name .. (Aliases ~= "" and " (" .. Aliases .. ")" or ""))
+			end
+
+			local UserAliases = Ctx.Aliases and Ctx.Aliases.GetNames() or {}
+
+			if #UserAliases > 0 then
+				SendInfo("Your aliases: " .. table.concat(UserAliases, ", "))
+			end
+
+			SendInfo("Chain commands with ; (then)  && (if it worked)  || (if it failed). Quote values with spaces: \"like this\".")
+
+			return {
+				Result = "Success",
+				Message = "Command list displayed."
+			}
+		end,
+	}
+end

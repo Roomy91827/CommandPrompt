@@ -1,0 +1,116 @@
+-- Commands.XRay
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function XRay(Toggle)
+
+		local Result = {}
+
+		local Data = CommandData.XRay.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("XRay isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "XRay disabled."
+			StoredValues.Active = false
+
+			return Result
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect()
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.OriginalValues = ConnectionData.OriginalValues
+
+		Result.Result = "Success"
+		Result.Message = "XRay enabled."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"transparency", "see", "wallhack"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Applies transparency to every object in the workspace.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+				local Result = {}
+
+				local OriginalValues = {}
+
+				local function MakeTransparent(Part)
+
+					if not Part:IsA("BasePart") then
+						return
+					end
+
+					if OriginalValues[Part] ~= nil then
+						return
+					end
+
+					OriginalValues[Part] = Part.Transparency
+					Part.Transparency += 0.4
+				end
+
+				for _, Part in ipairs(workspace:GetDescendants()) do
+					MakeTransparent(Part)
+				end
+
+				local Connection = workspace.DescendantAdded:Connect(
+					MakeTransparent
+				)
+
+				Result.Connection = Connection
+				Result.OriginalValues = OriginalValues
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Connection then
+					StoredValues.Connection:Disconnect()
+				end
+
+				for Part, OriginalTransparency in pairs(
+					StoredValues.OriginalValues or {}
+					) do
+
+					if Part.Parent then
+						Part.Transparency = OriginalTransparency
+					end
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return XRay(Args[1])
+		end,
+	}
+end

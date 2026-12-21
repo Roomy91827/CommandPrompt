@@ -1,0 +1,105 @@
+-- Commands.SetWalkspeed
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function SetWalkspeed(Player, Value, Toggle)
+		local Result = {}
+		local Character = Player.Character
+		local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+
+		local Data = CommandData.SetWalkspeed.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("SetWalkspeed isn't active.")
+			end
+
+			Result.Result = "Success"
+			Result.Message = "SetWalkspeed disabled."
+			StoredValues.Active = false
+			Data.Disconnect(StoredValues)
+			return Result
+		end
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no Character.")
+		end
+
+		if not Humanoid then
+			return Ctx.Util.FailCritical("Local player missing Humanoid.")
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect(Humanoid, Value, Player)
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.OriginalSpeed = ConnectionData.OriginalSpeed
+		StoredValues.Humanoid = Humanoid
+
+		Result.Result = "Success"
+		Result.Message = "Walkspeed set to " .. Value .. "."
+		StoredValues.Active = true
+		return Result
+	end
+
+	return {
+		Alias = {"speed", "walkspeed", "setspeed"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "Value", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Sets the player's walkspeed to a given value.",
+
+		Overrides = {
+			"Freecam"
+		},
+
+		Data = {
+			StoredValues = {},
+			Connect = function(Humanoid, Value)
+				local Result = {}
+				local OriginalSpeed = Humanoid.WalkSpeed
+				local Connection = RunService.Heartbeat:Connect(function()
+
+					if Humanoid.Parent then Humanoid.WalkSpeed = Value end
+
+				end)
+				Result.Connection = Connection
+				Result.OriginalSpeed = OriginalSpeed
+				return Result
+			end,
+			Disconnect = function(StoredValues)
+				local Connection = StoredValues.Connection
+				local OriginalSpeed = StoredValues.OriginalSpeed
+				local Humanoid = StoredValues.Humanoid
+
+				if Connection then
+					Connection:Disconnect()
+				end
+
+				if Humanoid and Humanoid.Parent and OriginalSpeed ~= nil then
+					Humanoid.WalkSpeed = OriginalSpeed
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return SetWalkspeed(Player, Args[1], Args[2])
+		end,
+	}
+end

@@ -1,0 +1,102 @@
+-- Commands.AntiIdle
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local VirtualUser = Ctx.VirtualUser
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+	local Succeed = Util.Succeed
+
+	local function AntiIdle(Toggle)
+
+		local Result = {}
+		local Data = CommandData.AntiIdle.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("AntiIdle isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+			StoredValues.Active = false
+
+			return Succeed("AntiIdle disabled.")
+
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect()
+
+		if not ConnectionData.Connection then
+			return Fail("AntiIdle can't be used here: VirtualUser is restricted outside an executor.")
+		end
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.Active = true
+
+		Result.Result = "Success"
+		Result.Message = "AntiIdle enabled."
+
+		return Result
+
+	end
+
+	return {
+		Alias = {"antiafk", "noafk", "afkoff"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+
+		Description = "Prevents Roblox from kicking you for being idle.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+				local Result = {}
+
+				local function OnIdle()
+					VirtualUser:CaptureController()
+					VirtualUser:ClickButton2(Vector2.new())
+				end
+
+				-- VirtualUser is locked to executors, so this throws in Studio and in normal clients
+				if not pcall(OnIdle) then
+					return Result
+				end
+
+				Result.Connection = Player.Idled:Connect(function()
+					pcall(OnIdle)
+				end)
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				local Connection = StoredValues.Connection
+
+				if Connection then
+					Connection:Disconnect()
+					StoredValues.Connection = nil
+				end
+
+			end,
+		},
+
+		Callback = function(Args)
+
+			return AntiIdle(Args[1])
+		end,
+	}
+end

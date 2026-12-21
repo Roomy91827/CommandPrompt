@@ -1,0 +1,43 @@
+-- Commands.ListAliases
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Util = Ctx.Util
+	local Succeed, Fail = Util.Succeed, Util.Fail
+	local SendInfo = Util.SendInfo
+
+	return {
+		Alias = {"aliases", "listaliases", "macros"},
+		CleanupOnDeath = false,
+
+		Args = {
+		},
+		Description = "Lists the aliases you made with the alias command.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = function() end,
+		},
+
+		Callback = function()
+			local Aliases = Ctx.Aliases
+
+			if not Aliases then
+				return Ctx.Util.FailCritical("Aliases aren't loaded.")
+			end
+
+			local Names = Aliases.GetNames()
+
+			if #Names == 0 then
+				return Succeed("No aliases yet. Make one with: alias <name> \"<commands>\"")
+			end
+
+			for _, Name in ipairs(Names) do
+				SendInfo(Name .. " = " .. Aliases.Get(Name))
+			end
+
+			return Succeed("Aliases shown.")
+		end,
+	}
+end

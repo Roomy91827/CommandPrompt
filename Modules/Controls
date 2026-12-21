@@ -1,0 +1,131 @@
+-- Commands.Controls
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+-- Keyboard keys are read from Modules.Keybinds, so this list always shows what is bound right now.
+
+return function(Ctx)
+	local Console = Ctx.Console
+	local Mobile = Ctx.Mobile
+	local PC = Ctx.PC
+	local Platform = Ctx.Platform
+	local Util = Ctx.Util
+	local Keybinds = Ctx.Keybinds
+	local SendInfo = Util.SendInfo
+
+	local function IsPlatformInGroup(PlatformString, Group)
+
+		local Platforms = string.split(string.lower(PlatformString), "/")
+
+		for _, Platform in ipairs(Platforms) do
+
+			for _, GroupPlatform in ipairs(Group) do
+
+				if Platform == string.lower(GroupPlatform) then
+					return true
+				end
+
+			end
+
+		end
+
+		return false
+
+	end
+
+	-- "Right Alt", or "Insert (changed)" when it is not the default key
+	local function KeyLabel(Id, Scheme)
+		local Label = Keybinds.KeyName(Keybinds.Get(Id, Scheme))
+
+		if not Keybinds.IsDefault(Id, Scheme) then
+			Label ..= " (changed)"
+		end
+
+		return Label
+	end
+
+	return {
+		Alias = {"getcontrols", "binds", "keys", "keybinds"},
+		CleanupOnDeath = false,
+
+		Args = {
+
+		},
+		Description = "Displays a list of keybinds. Keyboard keys and gamepad buttons can be changed in Settings.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function()
+
+			end,
+			Disconnect = function()
+
+			end,
+		},
+
+		Callback = function()
+
+			local Keys = {}
+			local Hint = nil
+
+			-- Mobile wins over Console, which wins over PC (same order as before)
+			if IsPlatformInGroup(Platform, Mobile) then
+				Keys.Reopen = "Alt Button"
+				Keys.V = "V Button"
+				Keys.RightClick = "RC Toggle Button"
+				Keys.Move = "Virtual Joystick and Right Touchpad"
+				Keys.Focus = "Touch (The textbox)"
+				Keys.Accept = "Tap a suggestion above the prompt"
+
+			elseif IsPlatformInGroup(Platform, Console) then
+				Keys.Reopen = KeyLabel("Reopen", "Pad")
+				Keys.V = KeyLabel("VTeleport", "Pad")
+				Keys.RightClick = KeyLabel("RightClickTP", "Pad")
+				Keys.Move = "Left and Right Stick"
+				Keys.Focus = KeyLabel("Focus", "Pad")
+				Keys.Accept = KeyLabel("AcceptSuggestion", "Pad")
+				Keys.Cycle = KeyLabel("NextSuggestion", "Pad") .. " (next suggestion)"
+				Hint = "Change gamepad buttons in Settings > Gamepad Keybinds. Two actions can't share a button."
+
+			elseif IsPlatformInGroup(Platform, PC) then
+				Keys.Reopen = KeyLabel("Reopen")
+				Keys.V = KeyLabel("VTeleport")
+				Keys.RightClick = KeyLabel("RightClickTP")
+				Keys.Move = "Movement keys (WASD by default) + Right Mouse"
+				Keys.Focus = KeyLabel("Focus")
+				Keys.Accept = KeyLabel("AcceptSuggestion") .. " or " .. KeyLabel("AcceptSuggestionAlt")
+				Keys.Cycle = KeyLabel("NextSuggestion") .. " / " .. KeyLabel("PrevSuggestion") .. " (next / previous suggestion)"
+				Hint = "Change keyboard keys and mouse buttons in Settings > Keybinds. Two actions can't share a key."
+			end
+
+			local List = {
+				"Reopen CommandPrompt: " .. (Keys.Reopen or "Unavailable"),
+				"VForwardTeleport: " .. (Keys.V or "Unavailable"),
+				"RightClickTeleport: " .. (Keys.RightClick or "Unavailable"),
+				"Fly Controls: " .. (Keys.Move or "Unavailable"),
+				"Freecam Controls: " .. (Keys.Move or "Unavailable"),
+				"Focus Commandprompt: " .. (Keys.Focus or "Unavailable"),
+			}
+
+			if Keys.Accept then
+				table.insert(List, "Accept Suggestion: " .. Keys.Accept)
+			end
+
+			if Keys.Cycle then
+				table.insert(List, "Cycle Suggestions: " .. Keys.Cycle)
+			end
+
+			if Hint then
+				table.insert(List, Hint)
+			end
+
+			for _, Output in ipairs(List) do
+				SendInfo(Output)
+			end
+
+			return {
+				Result = "Success",
+				Message = "CommandPrompt controls displayed."
+			}
+
+		end,
+	}
+end

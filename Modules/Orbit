@@ -1,0 +1,197 @@
+-- Commands.Orbit
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local LastCommandInfo = Ctx.LastCommandInfo
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+	local GetNearest = Util.GetNearest
+
+	local function Orbit(Player, Target, Speed, Distance, Toggle, Dynamic)
+
+		local Result = {}
+
+		local Data = CommandData.Orbit.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("Orbit isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "Orbit disabled."
+			StoredValues.Active = false
+
+			return Result
+		end
+
+		if Player == Target then
+			return Fail("That would just be silly.")
+		end
+
+		local Character = Player.Character
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no Character.")
+		end
+
+		local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+		if not HumanoidRootPart then
+			return Ctx.Util.FailCritical("Local player has no HumanoidRootPart.")
+		end
+
+		local Humanoid = Character:FindFirstChild("Humanoid")
+		if not Humanoid then
+			return Ctx.Util.FailCritical("Local player has no Humanoid.")
+		end
+
+		local TargetCharacter = Target.Character
+
+		if not TargetCharacter then
+			return Ctx.Util.FailCritical("Target character not found.")
+		end
+
+		local TargetHumanoidRootPart = TargetCharacter:FindFirstChild("HumanoidRootPart")
+
+		if not TargetHumanoidRootPart then
+			return Ctx.Util.FailCritical("Target player has no HumanoidRootPart.")
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect(Distance, Target, HumanoidRootPart, Speed, Dynamic)
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.HumanoidRootPart = HumanoidRootPart
+		StoredValues.Humanoid = Humanoid
+		StoredValues.Target = Target
+		StoredValues.Speed = Speed
+		StoredValues.WasAnchored = ConnectionData.WasAnchored
+		StoredValues.WasAutoRotate = ConnectionData.WasAutoRotate
+		StoredValues.Distance = Distance
+
+		Result.Result = "Success"
+		Result.Message = "Orbit enabled."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"circle", "orb", "round"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "Distance", Type = "Number"},
+			{Name = "Player", Type = "Player"},
+			{Name = "Speed", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"},
+		},
+
+		Overrides = {
+			"Fly",
+			"Follow",
+			"Freecam"
+		},
+
+		Description = "Orbit a player within the given distance.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function(Distance, TargetPlayer, HumanoidRootPart, Speed, Dynamic)
+
+				local Result = {}
+				local Angle = 0
+
+				local Character = HumanoidRootPart.Parent
+				local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+
+				if not Humanoid then
+					return
+				end
+
+				local WasAutoRotate = Humanoid.AutoRotate
+				Humanoid.AutoRotate = false
+
+				local WasAnchored = HumanoidRootPart.Anchored
+				HumanoidRootPart.Anchored = true
+
+				local DynamicTarget = Dynamic == true
+
+				local Connection = RunService.Heartbeat:Connect(function(DeltaTime)
+
+					if DynamicTarget then
+						TargetPlayer = GetNearest()
+					end
+
+					if not TargetPlayer then
+						return
+					end
+
+					local TargetCharacter = TargetPlayer.Character
+					if not TargetCharacter then
+						return
+					end
+
+					local TargetHumanoidRootPart = TargetCharacter:FindFirstChild("HumanoidRootPart")
+					if not TargetHumanoidRootPart then
+						return
+					end
+
+					Angle += Speed * DeltaTime
+
+					local Center = TargetHumanoidRootPart.Position
+
+					local X = math.cos(Angle) * Distance
+					local Z = math.sin(Angle) * Distance
+
+					local Position = Center + Vector3.new(X, 0, Z)
+
+					HumanoidRootPart.CFrame = CFrame.lookAt(Position, Center)
+
+				end)
+
+				Result.Connection = Connection
+				Result.WasAnchored = WasAnchored
+				Result.WasAutoRotate = WasAutoRotate
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Connection then
+					StoredValues.Connection:Disconnect()
+				end
+
+				local HumanoidRootPart = StoredValues.HumanoidRootPart
+				local WasAnchored = StoredValues.WasAnchored
+				local WasAutoRotate = StoredValues.WasAutoRotate
+				local Humanoid = StoredValues.Humanoid
+
+				if HumanoidRootPart and WasAnchored ~= nil then
+					HumanoidRootPart.Anchored = WasAnchored
+				end
+
+				if Humanoid and WasAutoRotate ~= nil then
+					Humanoid.AutoRotate = WasAutoRotate
+				end
+
+			end,
+		},
+
+		Callback = function(Args)
+			return Orbit(Player, Args[2], Args[3], Args[1], Args[4], Args.Dynamic ~= nil and Args.Dynamic[2] == true)
+		end,
+	}
+end

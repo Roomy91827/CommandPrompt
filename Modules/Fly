@@ -1,0 +1,292 @@
+-- Commands.Fly
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local UserInputService = Ctx.UserInputService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function Fly(Player, Amount, Toggle)
+
+		local Result = {}
+
+		local Character = Player.Character
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no character.")
+		end
+
+		local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+
+		if not Humanoid then
+			return Fail("Local player missing humanoid.")
+		end
+
+		local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+
+		if not HumanoidRootPart then
+			return Ctx.Util.FailCritical("Local player missing HumanoidRootPart.")
+		end
+
+		local Data = CommandData.Fly.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("Fly isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "Fly disabled."
+			StoredValues.Active = false
+
+			return Result
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		HumanoidRootPart.Anchored = true
+
+		local Camera = workspace.CurrentCamera
+
+		if not Camera then
+			HumanoidRootPart.Anchored = false
+
+			Result.Result = "Failed"
+			Result.Critical = true
+			Result.Message = "Camera not found."
+
+			return Result
+		end
+
+		local ConnectionData = Data.Connect(
+			Character,
+			Humanoid,
+			HumanoidRootPart,
+			Amount
+		)
+
+		if not ConnectionData or not ConnectionData.Connection then
+
+			HumanoidRootPart.Anchored = false
+
+			Result.Result = "Failed"
+			Result.Critical = true
+			Result.Message = "Failed to initialize Fly."
+
+			return Result
+		end
+
+		StoredValues.Connection = ConnectionData.Connection
+
+		StoredValues.InputBegan = ConnectionData.InputBegan
+		StoredValues.InputEnded = ConnectionData.InputEnded
+		StoredValues.InputChanged = ConnectionData.InputChanged
+
+		StoredValues.Humanoid = Humanoid
+		StoredValues.HumanoidRootPart = HumanoidRootPart
+
+		StoredValues.OriginalAutoRotate = ConnectionData.OriginalAutoRotate
+		StoredValues.OriginalPlatformStand = ConnectionData.OriginalPlatformStand
+
+		StoredValues.OriginalCameraType = ConnectionData.OriginalCameraType
+		StoredValues.OriginalCameraSubject = ConnectionData.OriginalCameraSubject
+		StoredValues.OriginalMouseBehavior = ConnectionData.OriginalMouseBehavior
+		StoredValues.OriginalMouseIconEnabled = ConnectionData.OriginalMouseIconEnabled
+
+		Result.Result = "Success"
+		Result.Message = "Fly enabled at speed " .. Amount .. "."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"fly", "flight"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "Amount", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"},
+		},
+
+		Overrides = {
+			"Orbit",
+			"Follow",
+			"Freecam"
+		},
+
+		Description = "Allows the player to fly.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function(Character, Humanoid, HumanoidRootPart, Amount)
+
+				local Result = {}
+
+				local OriginalAutoRotate = Humanoid.AutoRotate
+				local OriginalPlatformStand = Humanoid.PlatformStand
+
+				local VerticalDirection = 0
+				local Keys = {}
+
+				Humanoid.AutoRotate = false
+				Humanoid.PlatformStand = true
+
+				local InputBegan = UserInputService.InputBegan:Connect(function(Input, Processed)
+
+					if Processed then
+						return
+					end
+
+					if Input.UserInputType == Enum.UserInputType.Keyboard then
+						Keys[Input.KeyCode] = true
+					end
+				end)
+
+				local InputEnded = UserInputService.InputEnded:Connect(function(Input)
+
+					if Input.UserInputType == Enum.UserInputType.Keyboard then
+						Keys[Input.KeyCode] = nil
+					end
+				end)
+
+				local Connection = RunService.Heartbeat:Connect(function(DeltaTime)
+
+					if not Character.Parent or not HumanoidRootPart.Parent then
+						return
+					end
+
+					local Camera = workspace.CurrentCamera
+
+					if not Camera then
+						return
+					end
+
+					local NoclipEnabled =
+						CommandData.Noclip.Data.StoredValues.Enabled == true
+
+					local Direction = Vector3.zero
+
+					local MoveDirection = Humanoid.MoveDirection
+
+					Direction += Vector3.new(
+						MoveDirection.X,
+						0,
+						MoveDirection.Z
+					)
+
+					local Speed = Amount
+
+					if Direction.Magnitude > 0 then
+
+						Direction = Direction.Unit
+
+						local Camera = workspace.CurrentCamera
+						if not Camera then return end
+
+						local NoclipEnabled = CommandData.Noclip.Data.StoredValues.Enabled == true
+
+						local MoveDirection = Humanoid.MoveDirection
+
+						local LookVector = Camera.CFrame.LookVector
+						local RightVector = Camera.CFrame.RightVector
+
+						local FlatLook = Vector3.new(LookVector.X, 0, LookVector.Z)
+						local FlatRight = Vector3.new(RightVector.X, 0, RightVector.Z)
+
+						local Direction = Vector3.zero
+
+						if FlatLook.Magnitude > 0 then
+							Direction += LookVector * MoveDirection:Dot(FlatLook.Unit)
+						end
+
+						if FlatRight.Magnitude > 0 then
+							Direction += RightVector * MoveDirection:Dot(FlatRight.Unit)
+						end
+
+						if Direction.Magnitude > 0 then
+							Direction = Direction.Unit
+
+							local Distance = Direction * Amount * DeltaTime
+
+							local Params = RaycastParams.new()
+							Params.FilterType = Enum.RaycastFilterType.Exclude
+							Params.FilterDescendantsInstances = {Character}
+
+							local RayResult = workspace:Raycast(
+								HumanoidRootPart.Position,
+								Distance,
+								Params
+							)
+
+							if not RayResult or NoclipEnabled then
+								local NewPosition = HumanoidRootPart.Position + Distance
+
+								HumanoidRootPart.CFrame = CFrame.lookAt(
+									NewPosition,
+									NewPosition + Camera.CFrame.LookVector
+								)
+							end
+						end
+					end
+				end)
+
+				Result.Connection = Connection
+				Result.InputBegan = InputBegan
+				Result.InputEnded = InputEnded
+
+				Result.Humanoid = Humanoid
+				Result.HumanoidRootPart = HumanoidRootPart
+
+				Result.OriginalAutoRotate = OriginalAutoRotate
+				Result.OriginalPlatformStand = OriginalPlatformStand
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Connection then
+					StoredValues.Connection:Disconnect()
+				end
+
+				if StoredValues.InputBegan then
+					StoredValues.InputBegan:Disconnect()
+				end
+
+				if StoredValues.InputEnded then
+					StoredValues.InputEnded:Disconnect()
+				end
+
+				local Humanoid = StoredValues.Humanoid
+
+				if Humanoid and Humanoid.Parent then
+					Humanoid.AutoRotate = StoredValues.OriginalAutoRotate
+					Humanoid.PlatformStand = StoredValues.OriginalPlatformStand
+				end
+
+				local HumanoidRootPart = StoredValues.HumanoidRootPart
+
+				if HumanoidRootPart and HumanoidRootPart.Parent then
+					HumanoidRootPart.Anchored = false
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return Fly(Player, Args[1], Args[2])
+		end,
+	}
+end

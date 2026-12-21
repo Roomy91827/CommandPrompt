@@ -1,0 +1,50 @@
+-- Commands.Rejoin
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local TeleportService = Ctx.TeleportService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+	local Succeed = Util.Succeed
+
+	local function RejoinGame(Player)
+
+		local Result = {}
+
+		if RunService:IsStudio() then
+			return Fail("This command can't be used here.")
+		end
+
+		local Success, ErrorMessage = pcall(function()
+			TeleportService:TeleportToPlaceInstance(
+				game.PlaceId,
+				game.JobId,
+				Player
+			)
+		end)
+
+		if not Success then
+			return Ctx.Util.FailCritical("Failed to rejoin: "..tostring(ErrorMessage))
+		end
+
+		return Succeed("Rejoining current server...")
+
+	end
+
+	return {
+		Alias = {"rj"},
+		CleanupOnDeath = false,
+		Args = {},
+		Description = "Rejoins the current game.",
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = function() end,
+		},
+		Callback = function()
+			return RejoinGame(Player)
+		end,
+	}
+end

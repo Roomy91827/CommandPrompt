@@ -1,0 +1,47 @@
+-- Commands.Gravity
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Lighting = Ctx.Lighting
+	local Player = Ctx.Player
+	local Enforcer = require(Ctx.Modules.Enforcer)(Ctx)
+
+	local Command = Enforcer.Make("Gravity", "Gravity", {
+		Get = function()
+			return workspace.Gravity
+		end,
+		Set = function(Value)
+			workspace.Gravity = Value
+		end,
+		Validate = function(Value)
+			if Value < 0 or Value > 1000 then
+				return false, "Gravity must be between 0 and 1000."
+			end
+			return true
+		end,
+		Message = function(Value)
+			return "Gravity set to " .. Value .. "."
+		end,
+	})
+
+	return {
+		Alias = {"grav", "setgravity"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Value", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Sets workspace gravity (0-1000, default is 196.2).",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = Command.Disconnect,
+		},
+
+		Callback = function(Args)
+			return Command.Run(Args[1], Args[2])
+		end,
+	}
+end

@@ -1,0 +1,143 @@
+-- Commands.Lucky
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local function ExecuteCommand(...)
+		return Ctx.ExecuteCommand(...)
+	end
+	local Players = Ctx.Players
+	local SendOutput = Ctx.SendOutput
+
+	return {
+		Alias = {},
+		CleanupOnDeath = false,
+
+		Args = {},
+		Description = "",
+		Hidden = true,
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = function() end,
+		},
+
+		Callback = function()
+
+			-- Values Lucky can make up for string arguments. A command with a string argument that isn't listed here
+			-- (a waypoint name, an alias, a script) can't be filled in, so Lucky never picks it.
+			local StringValues = {
+				OtherPlayer = function()
+					local PlayerList = Players:GetPlayers()
+					return #PlayerList > 0 and PlayerList[math.random(#PlayerList)].Name
+				end,
+
+				Command = function()
+					local Names = {}
+
+					for Name in pairs(CommandData) do
+						table.insert(Names, Name)
+					end
+
+					return Names[math.random(#Names)]
+				end,
+			}
+
+			local AvailableCommands = {}
+
+			for Name, Command in pairs(CommandData) do
+
+				if Command.Hidden or Command.NoLucky then
+					continue
+				end
+
+				local Valid = true
+
+				for _, Arg in ipairs(Command.Args) do
+
+					if Arg.Type == "String" and not StringValues[Arg.Name] then
+						Valid = false
+					end
+
+					if Arg.Name == "Toggle" then
+
+						local Active = Command.Data.StoredValues.Active
+
+						if Active == nil then
+							Active = false
+						end
+
+						if Active then
+							Command.RandomToggle = false
+						else
+							Command.RandomToggle = true
+						end
+
+					end
+
+				end
+
+				if Valid then
+					table.insert(AvailableCommands, Name)
+				end
+
+			end
+
+			local SelectedName = AvailableCommands[math.random(#AvailableCommands)]
+			local SelectedCommand = CommandData[SelectedName]
+
+			local Arguments = {}
+
+			for _, Arg in ipairs(SelectedCommand.Args) do
+
+				local Value
+
+				if Arg.Type == "String" then
+
+					local Generator = StringValues[Arg.Name]
+
+					if Generator then
+						Value = Generator()
+					else
+						Value = nil
+					end
+
+				elseif Arg.Type == "Number" then
+					Value = tostring(math.random(1, 100))
+
+				elseif Arg.Type == "Boolean" then
+
+					if Arg.Name == "Toggle" then
+						Value = tostring(SelectedCommand.RandomToggle)
+						SelectedCommand.RandomToggle = nil
+					else
+						Value = tostring(math.random(0, 1) == 1)
+					end
+
+				elseif Arg.Type == "Player" then
+					local PlayerList = Players:GetPlayers()
+					Value = PlayerList[math.random(#PlayerList)].Name
+				end
+
+				table.insert(Arguments, Value)
+			end
+
+			local CommandString = SelectedName
+
+			if #Arguments > 0 then
+				CommandString ..= " " .. table.concat(Arguments, " ")
+			end
+
+			ExecuteCommand(CommandString)
+			SendOutput({
+				Type = Color3.fromRGB(255, 119, 248),
+				Text = "We picked a command and filled it out for ur lazy bum ahh."
+			})
+
+			return {
+				Result = "Success"
+			}
+		end,
+	}
+end

@@ -1,0 +1,34 @@
+-- Commands.Clear
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local FeedScrollingFrame = Ctx.FeedScrollingFrame
+
+	return {
+		Alias = {"cls", "empty"},
+		CleanupOnDeath = false,
+
+		Args = {},
+		Description = "Clears the console.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = function() end,
+		},
+
+		Callback = function()
+			for _, Output in ipairs(FeedScrollingFrame:GetChildren()) do
+				if string.match(Output.Name, "^Message%d+$") or
+					string.match(Output.Name, "^Log%d+$") then
+					Output:Destroy()
+				end
+			end
+
+			return {
+				Result = "Success",
+				Message = "Console cleared."
+			}
+		end,
+	}
+end

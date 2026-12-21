@@ -1,0 +1,191 @@
+-- Commands.LoopCommand
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local function ExecuteCommand(...)
+		return Ctx.ExecuteCommand(...)
+	end
+	local LastCommandInfo = Ctx.LastCommandInfo
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local MaxLoops = 10
+
+	local function Clean(Text)
+
+		Text = string.gsub(tostring(Text), "^%s+", "")
+		Text = string.gsub(Text, "%s+$", "")
+
+		return Text
+
+	end
+
+	local function FirstWord(Text)
+		return string.lower(string.match(Text, "^(%S+)") or "")
+	end
+
+
+	local function CountLoops(Loops)
+
+		local Count = 0
+
+		for _ in pairs(Loops) do
+			Count += 1
+		end
+
+		return Count
+
+	end
+
+	local function LoopCommand(Args)
+
+		local Result = {}
+
+		local Data = CommandData.LoopCommand.Data
+		local StoredValues = Data.StoredValues
+		local DelayA = Args[2]
+		local Toggle = Args[1]
+		local Line = Clean(Args[3] or "")
+		local Key = string.lower(Line)
+
+		if DelayA < 0 then
+			return Fail("Fuck you mean "..DelayA.."? I suggest picking something above 0.")	
+		end
+
+		if Line == "" then
+			return Fail("Tell me which command to loop, for example: loop true 1 position")
+		end
+
+		if not Toggle then
+
+			local Loops = StoredValues.Loops
+
+			if not StoredValues.Active or not Loops or next(Loops) == nil then
+				return Fail("Loop isn't active.")
+			end
+
+			-- A single word ("fly") stops that command's loops ("fly", "fly 50 true"); a chained line (a ; b) only stops when it is typed exactly
+			local SingleWord = not string.find(Key, "%s")
+			local Stopped = 0
+
+			for LoopKey, Entry in pairs(Loops) do
+
+				local SameCommand = SingleWord and FirstWord(LoopKey) == Key and not string.find(LoopKey, "[;&|]")
+
+				if LoopKey == Key or SameCommand then
+					Entry.Token.Running = false
+					Loops[LoopKey] = nil
+					Stopped += 1
+				end
+
+			end
+
+			if Stopped == 0 then
+				return Fail("No loop is running for '" .. Line .. "'.")
+			end
+
+			if next(Loops) == nil then
+				StoredValues.Active = false
+			end
+
+			Result.Result = "Success"
+			Result.Message = "Loop disabled for " .. Line .. "."
+
+			return Result
+
+		end
+
+		local Problem = Util.CheckCommandLine(Line, "loop")
+
+		if Problem then
+			return Fail(Problem)
+		end
+
+		StoredValues.Loops = StoredValues.Loops or {}
+
+		local Loops = StoredValues.Loops
+
+		if Loops[Key] then
+			return Fail("There already is an active loop for '" .. Line .. "'.")
+		end
+
+		if CountLoops(Loops) >= MaxLoops then
+			return Fail("Too many loops are running (max " .. MaxLoops .. "). Use 'loop false' to stop them.")
+		end
+
+		Loops[Key] = { Token = Data.Connect(Line, DelayA), Line = Line }
+		StoredValues.Active = true
+
+		Result.Result = "Success"
+
+		local Running = CountLoops(Loops)
+
+		if Running > 1 then
+			Result.Message = "Loop enabled for " .. Line .. " (" .. Running .. " loops running)."
+		else
+			Result.Message = "Loop enabled for " .. Line .. "."
+		end
+
+		return Result
+
+	end
+
+	return {
+		Alias = {"loop", "commandloop"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"},
+			{Name = "Delay", Type = "Number"},
+			{Name = "Command", Type = "String"}
+		},
+		Description = "Loops a command every Delay seconds, e.g. loop true 1 position. Put commands with arguments or chains in quotes: loop true 1 \"speed 50 true ; position\". Several loops can run at once; loop false 1 <command> stops only that command's loop.",
+
+		Data = {
+			StoredValues = {},
+
+			-- Starts one loop and returns its token (Running = false stops it)
+			Connect = function(Line, DelayA)
+
+				local Token = { Running = true }
+
+				task.spawn(function()
+
+					while Token.Running do
+
+						-- NoRecord: re-running the line must not change what "the last command" is
+						ExecuteCommand(Line, false, true)
+						task.wait(DelayA)
+
+					end
+
+				end)
+
+				return Token
+
+			end,
+
+			-- Stops every loop (used by DisableCommand and Autoexec; 'loop false <command>' stops just one)
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Loops then
+
+					for _, Entry in pairs(StoredValues.Loops) do
+						Entry.Token.Running = false
+					end
+
+					table.clear(StoredValues.Loops)
+
+				end
+
+				StoredValues.Active = false
+
+			end,
+		},
+
+		Callback = function(Args)
+			return LoopCommand(Args)
+		end,
+	}
+end

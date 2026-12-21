@@ -1,0 +1,92 @@
+-- Commands.Noclip
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function HasCanCollide(Instance)
+		local Success, Result = pcall(function()
+			return Instance.CanCollide
+		end)
+
+		return Success
+	end
+
+	local function Noclip(Player, Toggle)
+
+		local Result = {}
+
+		local Character = Player.Character
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no Character.")
+		end
+
+		local NData = CommandData.Noclip.Data
+		local StoredValues = NData.StoredValues
+
+		if Toggle == false and not StoredValues.Active then
+			return Fail("Noclip isn't active.")
+		end
+
+		for _, Part in ipairs(Character:GetDescendants()) do
+			if HasCanCollide(Part) then
+
+				if Toggle then
+
+					if Part:GetAttribute("DefaultCanCollide") == nil then
+						Part:SetAttribute("DefaultCanCollide", Part.CanCollide)
+					end
+
+					Part.CanCollide = false
+
+				else
+
+					local DefaultValue = Part:GetAttribute("DefaultCanCollide")
+
+					if DefaultValue ~= nil then
+						Part.CanCollide = DefaultValue
+						Part:SetAttribute("DefaultCanCollide", nil)
+					end
+
+				end
+			end
+		end
+
+		StoredValues.Enabled = Toggle
+		StoredValues.Active = Toggle
+
+		Result.Result = "Success"
+		Result.Message = Toggle and "Noclip enabled." or "Noclip disabled."
+
+		return Result
+
+	end
+
+	return {
+		Alias = {"clip"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Disables collisions with other parts.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function()
+
+			end,
+			Disconnect = function()
+
+			end,
+		},
+
+		Callback = function(Args)
+			return Noclip(Player, Args[1])
+		end,
+	}
+end

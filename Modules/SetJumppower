@@ -1,0 +1,105 @@
+-- Commands.SetJumppower
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function SetJumppower(Player, Value, Toggle)
+
+		local Result = {}
+		local Character = Player.Character
+		local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+
+		local Data = CommandData.SetJumppower.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("SetJumppower isn't active.")
+			end
+
+			Result.Result = "Success"
+			Result.Message = "SetJumppower disabled."
+			StoredValues.Active = false
+			Data.Disconnect(StoredValues)
+			return Result
+		end
+
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no Character.")
+		end
+
+		if not Humanoid then
+			return Ctx.Util.FailCritical("Local player missing Humanoid.")
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect(Humanoid, Value)
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.OriginalJumppower = ConnectionData.OriginalJumppower
+		StoredValues.Humanoid = Humanoid
+
+		Result.Result = "Success"
+		Result.Message = "Jumppower set to " .. Value .. "."
+		StoredValues.Active = true
+		return Result
+
+	end
+
+	return {
+		Alias = {"jumppower", "setjumppower", "jump"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "Value", Type = "Number"},
+			{Name = "Toggle", Type = "Boolean"},
+		},
+		Description = "Sets the player's jumppower to a certain value",
+		Overrides = {
+			"Freecam"
+		},
+		Data = {
+			StoredValues = {},
+			Connect = function(Humanoid, Value)
+				local Result = {}
+				local OriginalJumppower = Humanoid.JumpPower
+				local Connection = RunService.Heartbeat:Connect(function()
+
+					if Humanoid.Parent then Humanoid.JumpPower = Value end
+
+				end)
+				Result.Connection = Connection
+				Result.OriginalJumppower = OriginalJumppower
+				return Result
+			end,
+			Disconnect = function(StoredValues)
+				local Connection = StoredValues.Connection
+				local OriginalJumppower = StoredValues.OriginalJumppower
+				local Humanoid = StoredValues.Humanoid
+
+				if Connection then
+					Connection:Disconnect()
+				end
+
+				if Humanoid and Humanoid.Parent and OriginalJumppower ~= nil then
+					Humanoid.JumpPower = OriginalJumppower
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return SetJumppower(Player, Args[1], Args[2])
+		end,
+	}
+end

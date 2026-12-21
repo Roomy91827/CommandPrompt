@@ -1,0 +1,29 @@
+-- Commands.TestError
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	return {
+		Alias = {},
+		CleanupOnDeath = false,
+		Hidden = true,
+
+		Args = {},
+
+		Description = "Tests error reporting.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+				error("This is a test error!")
+			end,
+
+			Disconnect = function()
+			end,
+		},
+
+		Callback = function()
+			error("This is a test error!")
+		end,
+	}
+end

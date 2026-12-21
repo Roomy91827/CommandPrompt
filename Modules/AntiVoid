@@ -1,0 +1,105 @@
+-- Commands.AntiVoid
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function AntiVoid(Player, Toggle)
+
+		local Result = {}
+
+		local Character = Player.Character
+		local HumanoidRootPart = Character and Character:FindFirstChild("HumanoidRootPart")
+
+		local Data = CommandData.AntiVoid.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("AntiVoid isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "AntiVoid disabled."
+			StoredValues.Active = false
+			return Result
+		end
+
+		if not Character or not HumanoidRootPart then
+			return Ctx.Util.FailCritical("Local player missing HumanoidRootPart.")
+		end
+
+		if StoredValues.Part then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect(HumanoidRootPart)
+
+		StoredValues.Part = ConnectionData.Part
+		StoredValues.HumanoidRootPart = HumanoidRootPart
+
+		Result.Result = "Success"
+		Result.Message = "AntiVoid enabled."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"antivoid", "novoid"},
+		CleanupOnDeath = true,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Creates a part above destroy-height.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function(HumanoidRootPart)
+
+				local Result = {}
+
+				local DestroyHeight = workspace.FallenPartsDestroyHeight
+
+				local Part = Instance.new("Part")
+				Part.Name = "AntiVoid"
+				Part.Size = Vector3.new(100000, 10, 100000)
+				Part.Position = Vector3.new(
+					HumanoidRootPart.Position.X,
+					DestroyHeight + 10 + (Part.Size.Y / 2),
+					HumanoidRootPart.Position.Z
+				)
+
+				Part.Anchored = true
+				Part.Transparency = 1
+				Part.CanCollide = true
+				Part.Parent = workspace
+
+				Result.Part = Part
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Part then
+					StoredValues.Part:Destroy()
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return AntiVoid(Player, Args[1])
+		end,
+	}
+end

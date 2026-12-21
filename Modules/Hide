@@ -1,0 +1,298 @@
+-- Commands.Hide
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Lighting = Ctx.Lighting
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function Hide(Toggle)
+
+		local Result = {}
+
+		local Data = CommandData.Hide.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("HideSpot isn't active.")
+			end
+
+			Data.Disconnect()
+
+			Result.Result = "Success"
+			Result.Message = "HideSpot disabled."
+			StoredValues.Active = false
+
+			return Result
+		end
+
+		local Character = Player.Character
+		if not Character then
+			return Ctx.Util.FailCritical("Local player has no Character.")
+		end
+
+		local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+		if not HumanoidRootPart then
+			return Ctx.Util.FailCritical("Local player missing HumanoidRootPart.")
+		end
+
+		if StoredValues.Active or StoredValues.Connection then
+			Data.Disconnect()
+		end
+
+		local Success, ErrorMessage = pcall(function()
+			Data.Connect()
+		end)
+
+		if not Success then
+			return Ctx.Util.FailCritical(tostring(ErrorMessage))
+		end
+
+		Result.Result = "Success"
+		Result.Message = "HideSpot enabled."
+		Result.Model = StoredValues.Model
+		StoredValues.Active = true
+
+		return Result
+
+	end
+
+	return {
+		Alias = {"hidespot", "flee", "afkspot", "afkroom", "room"},
+		CleanupOnDeath = true,
+		Overrides = {
+			"Teleport",
+			"VFowardTeleport",
+			"RightClickTP",
+			"Fly",
+			"Orbit",
+			"Follow",
+			"AntiVoid"
+		},
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Teleports you to a safespace.",
+
+		Data = {
+
+			StoredValues = {},
+
+			Connect = function()
+
+				local Data = CommandData.Hide.Data.StoredValues
+
+				local Character = Player.Character
+				if not Character then return end
+
+				local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+				if not HumanoidRootPart then return end
+
+				Data.OriginalCFrame = HumanoidRootPart.CFrame
+
+				local RoomSize = 1000
+				local WallThickness = 10
+				local MinYRandom = workspace.FallenPartsDestroyHeight + 100
+
+				local ADistance = 100000
+				local RandomX = math.random(-ADistance, ADistance)
+				local RandomZ = math.random(-ADistance, ADistance)
+				local RandomY = math.random(MinYRandom, ADistance)
+
+				local SpawnOffset = Data.OriginalCFrame.Position
+				local Farlands = SpawnOffset + Vector3.new(RandomX, RandomY, RandomZ)
+				local SpawnLocation = CFrame.new(Farlands + Vector3.new(0, 5, 0))
+
+				Data.OriginalLighting = {
+					Brightness = Lighting.Brightness,
+					Ambient = Lighting.Ambient,
+					OutdoorAmbient = Lighting.OutdoorAmbient,
+					EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+					EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+					ClockTime = Lighting.ClockTime,
+					FogEnd = Lighting.FogEnd,
+				}
+
+				local NewModel = Instance.new("Model")
+				NewModel.Name = "HideSpot"
+				NewModel.Parent = workspace
+
+				Data.Model = NewModel
+
+				local function CreatePart(Name, Size, Position)
+
+					local Part = Instance.new("Part")
+					Part.Name = Name
+					Part.Size = Size
+					Part.Position = Position
+					Part.Anchored = true
+					Part.CanCollide = true
+					Part.Material = Enum.Material.SmoothPlastic
+					Part.Color = Color3.new(0, 0, 0)
+					Part.Reflectance = 0
+					Part.TopSurface = Enum.SurfaceType.Smooth
+					Part.BottomSurface = Enum.SurfaceType.Smooth
+					Part.Parent = NewModel
+
+					return Part
+				end
+
+				local HalfSize = RoomSize / 2
+
+				CreatePart(
+					"Floor",
+					Vector3.new(RoomSize + WallThickness * 2, WallThickness, RoomSize + WallThickness * 2),
+					Farlands + Vector3.new(0, -WallThickness / 2, 0)
+				)
+
+				CreatePart(
+					"Ceiling",
+					Vector3.new(RoomSize + WallThickness * 2, WallThickness, RoomSize + WallThickness * 2),
+					Farlands + Vector3.new(0, RoomSize + WallThickness / 2, 0)
+				)
+
+				CreatePart(
+					"NorthWall",
+					Vector3.new(RoomSize + WallThickness * 2, RoomSize, WallThickness),
+					Farlands + Vector3.new(0, HalfSize, -HalfSize - WallThickness / 2)
+				)
+
+				CreatePart(
+					"SouthWall",
+					Vector3.new(RoomSize + WallThickness * 2, RoomSize, WallThickness),
+					Farlands + Vector3.new(0, HalfSize, HalfSize + WallThickness / 2)
+				)
+
+				CreatePart(
+					"EastWall",
+					Vector3.new(WallThickness, RoomSize, RoomSize),
+					Farlands + Vector3.new(HalfSize + WallThickness / 2, HalfSize, 0)
+				)
+
+				CreatePart(
+					"WestWall",
+					Vector3.new(WallThickness, RoomSize, RoomSize),
+					Farlands + Vector3.new(-HalfSize - WallThickness / 2, HalfSize, 0)
+				)
+
+				local LightPart = Instance.new("Part")
+				LightPart.Name = "SpawnLight"
+				LightPart.Size = Vector3.new(1, 1, 1)
+				LightPart.Position = Farlands + Vector3.new(0, 12, 0)
+				LightPart.Anchored = true
+				LightPart.CanCollide = false
+				LightPart.Transparency = 1
+				LightPart.Parent = NewModel
+
+				local PointLight = Instance.new("PointLight")
+				PointLight.Brightness = 3
+				PointLight.Range = 60
+				PointLight.Color = Color3.new(1, 1, 1)
+				PointLight.Shadows = true
+				PointLight.Parent = LightPart
+
+				local function ApplyDarkness()
+
+					Lighting.Brightness = 0
+					Lighting.Ambient = Color3.new(0, 0, 0)
+					Lighting.OutdoorAmbient = Color3.new(0, 0, 0)
+					Lighting.EnvironmentDiffuseScale = 0
+					Lighting.EnvironmentSpecularScale = 0
+					Lighting.ClockTime = 0
+					Lighting.FogEnd = 100000
+
+				end
+
+				ApplyDarkness()
+
+				Data.LastSafeCFrame = SpawnLocation
+
+				local RoomMinimum = Farlands - Vector3.new(HalfSize - 10, 0, HalfSize - 10)
+				local RoomMaximum = Farlands + Vector3.new(HalfSize - 10, RoomSize, HalfSize - 10)
+
+				local function IsInsideRoom(Root)
+					local Position = Root.Position
+
+					return Position.X >= RoomMinimum.X
+						and Position.X <= RoomMaximum.X
+						and Position.Y >= RoomMinimum.Y
+						and Position.Y <= RoomMaximum.Y
+						and Position.Z >= RoomMinimum.Z
+						and Position.Z <= RoomMaximum.Z
+				end
+
+				HumanoidRootPart.CFrame = SpawnLocation
+
+				Data.Connection = RunService.Heartbeat:Connect(function()
+
+					ApplyDarkness()
+
+					local CurrentCharacter = Player.Character
+					if not CurrentCharacter then return end
+
+					local Root = CurrentCharacter:FindFirstChild("HumanoidRootPart")
+					if not Root then return end
+
+					if not Data.LastSafeCFrame then return end
+
+					if IsInsideRoom(Root) then
+						Data.LastSafeCFrame = Root.CFrame
+					else
+						Root.CFrame = Data.LastSafeCFrame
+						Root.AssemblyLinearVelocity = Vector3.zero
+						Root.AssemblyAngularVelocity = Vector3.zero
+					end
+
+				end)
+
+			end,
+
+			Disconnect = function()
+
+				local Data = CommandData.Hide.Data.StoredValues
+
+				if Data.Connection then
+					Data.Connection:Disconnect()
+					Data.Connection = nil
+				end
+
+				if Data.OriginalLighting then
+
+					for Property, Value in pairs(Data.OriginalLighting) do
+						Lighting[Property] = Value
+					end
+
+					Data.OriginalLighting = nil
+
+				end
+
+				if Data.Model then
+					Data.Model:Destroy()
+					Data.Model = nil
+				end
+
+				Data.LastSafeCFrame = nil
+
+				if Data.OriginalCFrame then
+					local Character = Player.Character
+					if not Character then return end
+					local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+					if not HumanoidRootPart then return end
+					HumanoidRootPart.CFrame = Data.OriginalCFrame
+				end
+
+			end,
+
+		},
+
+		Callback = function(Args)
+			return Hide(Args[1])
+		end,
+	}
+end

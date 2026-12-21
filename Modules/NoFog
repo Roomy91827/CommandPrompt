@@ -1,0 +1,74 @@
+-- Commands.NoFog
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local Lighting = Ctx.Lighting
+	local Player = Ctx.Player
+	local Enforcer = require(Ctx.Modules.Enforcer)(Ctx)
+
+	local Command = Enforcer.Make("NoFog", "Fog", {
+		Get = function()
+			local Saved = {
+				FogStart = Lighting.FogStart,
+				FogEnd = Lighting.FogEnd,
+				Atmospheres = {},
+			}
+
+			for _, Child in ipairs(Lighting:GetChildren()) do
+				if Child:IsA("Atmosphere") then
+					Saved.Atmospheres[Child] = {
+						Density = Child.Density,
+						Haze = Child.Haze,
+					}
+				end
+			end
+
+			return Saved
+		end,
+		Set = function()
+			Lighting.FogEnd = 1000000
+			Lighting.FogStart = 999999
+
+			for _, Child in ipairs(Lighting:GetChildren()) do
+				if Child:IsA("Atmosphere") then
+					Child.Density = 0
+					Child.Haze = 0
+				end
+			end
+		end,
+		Restore = function(Saved)
+			Lighting.FogStart = Saved.FogStart
+			Lighting.FogEnd = Saved.FogEnd
+
+			for Atmosphere, Values in pairs(Saved.Atmospheres) do
+				if Atmosphere.Parent then
+					Atmosphere.Density = Values.Density
+					Atmosphere.Haze = Values.Haze
+				end
+			end
+		end,
+		Message = function()
+			return "Fog removed."
+		end,
+	})
+
+	return {
+		Alias = {"nofog", "fog", "clearfog", "removefog"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Removes fog and atmosphere haze so you can see far.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function() end,
+			Disconnect = Command.Disconnect,
+		},
+
+		Callback = function(Args)
+			return Command.Run(nil, Args[1])
+		end,
+	}
+end

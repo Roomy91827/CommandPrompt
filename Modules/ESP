@@ -1,0 +1,440 @@
+-- Commands.ESP
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Player = Ctx.Player
+	local Players = Ctx.Players
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function ESP(Toggle)
+
+		local Result = {}
+
+		local Data = CommandData.ESP.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("ESP isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "ESP disabled."
+			StoredValues.Active = false
+
+			return Result
+		end
+
+		if StoredValues.Enabled then
+			Data.Disconnect(StoredValues)
+		end
+
+		Data.Connect()
+
+		Result.Result = "Success"
+		Result.Message = "ESP enabled."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"highlights", "locations", "markers"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"},
+		},
+
+		Description = "Highlights other players and displays character information.",
+
+		Data = {
+			StoredValues = {},
+
+			RemoveCharacter = function(PlayerData)
+
+				if PlayerData.LabelConnection then
+					PlayerData.LabelConnection:Disconnect()
+					PlayerData.LabelConnection = nil
+				end
+
+				if PlayerData.DescendantConnection then
+					PlayerData.DescendantConnection:Disconnect()
+					PlayerData.DescendantConnection = nil
+				end
+
+				if PlayerData.Character then
+					for _, Descendant in ipairs(PlayerData.Character:GetDescendants()) do
+						if Descendant.Name == "XRayHighlight"
+							or Descendant.Name == "XRayLabel" then
+
+							Descendant:Destroy()
+						end
+					end
+				end
+
+				if PlayerData.DescendantRemoving then
+					PlayerData.DescendantRemoving:Disconnect()
+					PlayerData.DescendantRemoving = nil
+				end
+
+				PlayerData.Character = nil
+			end,
+
+			RemovePlayer = function(OtherPlayer)
+
+				local StoredValues = CommandData.ESP.Data.StoredValues
+				local PlayerData = StoredValues.Players[OtherPlayer]
+				local RemoveCharacter = CommandData.ESP.Data.RemoveCharacter
+
+				if not PlayerData then
+					return
+				end
+
+				if PlayerData.CharacterAdded then
+					PlayerData.CharacterAdded:Disconnect()
+					PlayerData.CharacterAdded = nil
+				end
+
+				if PlayerData.CharacterRemoving then
+					PlayerData.CharacterRemoving:Disconnect()
+					PlayerData.CharacterRemoving = nil
+				end
+
+				if PlayerData.TeamColorConnection then
+					PlayerData.TeamColorConnection:Disconnect()
+					PlayerData.TeamColorConnection = nil
+				end
+
+				RemoveCharacter(PlayerData)
+
+				StoredValues.Players[OtherPlayer] = nil
+			end,
+
+			Connect = function()
+
+				local StoredValues = CommandData.ESP.Data.StoredValues
+				local RemoveCharacter = CommandData.ESP.Data.RemoveCharacter
+				local RemovePlayer = CommandData.ESP.Data.RemovePlayer
+				StoredValues.Enabled = true
+				StoredValues.Players = {}
+
+				local function UpdateTeamColor(PlayerData)
+
+					local Player = PlayerData.Player
+
+					if not Player then
+						return
+					end
+
+					local Color = Player.TeamColor.Color
+
+					if PlayerData.Character then
+						for _, Descendant in ipairs(PlayerData.Character:GetDescendants()) do
+
+							if Descendant.Name == "XRayHighlight" then
+								Descendant.Color3 = Color
+
+							elseif Descendant:IsA("TextLabel")
+								and Descendant.Parent
+								and Descendant.Parent.Name == "XRayLabel" then
+
+								Descendant.TextColor3 = Color
+							end
+						end
+					end
+				end
+
+				local function HighlightPart(Part, OtherPlayer)
+
+					if not Part:IsA("BasePart") then
+						return
+					end
+
+					if Part:FindFirstChild("XRayHighlight") then
+						return
+					end
+
+					local Highlight = Instance.new("BoxHandleAdornment")
+					Highlight.Name = "XRayHighlight"
+					Highlight.Adornee = Part
+					Highlight.AlwaysOnTop = true
+					Highlight.ZIndex = 1
+					Highlight.Transparency = 0.3
+					Highlight.Color3 = OtherPlayer.TeamColor.Color
+					Highlight.Size = Part.Size
+					Highlight.Parent = Part
+				end
+
+				local function CreateLabel(OtherPlayer, PlayerData, Character)
+
+					if PlayerData.LabelPending or PlayerData.LabelConnection then
+						return
+					end
+
+					PlayerData.LabelPending = true
+
+					task.spawn(function()
+
+						local Head
+						local Humanoid
+
+						while StoredValues.Enabled
+							and PlayerData.Character == Character
+							and OtherPlayer.Character == Character
+							and Character.Parent do
+
+							Head = Character:FindFirstChild("Head")
+							Humanoid = Character:FindFirstChildOfClass("Humanoid")
+
+							if Head and Humanoid then
+								break
+							end
+
+							task.wait(0.25)
+						end
+
+						PlayerData.LabelPending = nil
+
+						if not StoredValues.Enabled
+							or PlayerData.Character ~= Character
+							or OtherPlayer.Character ~= Character
+							or not Head
+							or not Humanoid then
+							return
+						end
+
+						if Head:FindFirstChild("XRayLabel") then
+							return
+						end
+
+						local Billboard = Instance.new("BillboardGui")
+						Billboard.Name = "XRayLabel"
+						Billboard.Size = UDim2.fromOffset(200, 65)
+						Billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+						Billboard.AlwaysOnTop = true
+						Billboard.Parent = Head
+
+						local Text = Instance.new("TextLabel")
+						Text.BackgroundTransparency = 1
+						Text.Size = UDim2.fromScale(1, 1)
+						Text.Font = Enum.Font.Code
+						Text.TextSize = 14
+						Text.TextColor3 = OtherPlayer.TeamColor.Color
+						Text.TextStrokeTransparency = 0.5
+						Text.TextWrapped = true
+						Text.Parent = Billboard
+
+						PlayerData.LabelConnection =
+							RunService.RenderStepped:Connect(function()
+
+								if not StoredValues.Enabled
+									or PlayerData.Character ~= Character
+									or not Character.Parent
+									or not Head.Parent
+									or not Humanoid.Parent then
+
+									PlayerData.LabelConnection:Disconnect()
+									PlayerData.LabelConnection = nil
+
+									return
+								end
+
+								local LocalCharacter = Player.Character
+								local LocalRoot = LocalCharacter
+								and LocalCharacter:FindFirstChild("HumanoidRootPart")
+
+								local Root = Character:FindFirstChild("HumanoidRootPart")
+
+								if not LocalRoot or not Root then
+									return
+								end
+
+								local Distance = math.floor(
+									(LocalRoot.Position - Root.Position).Magnitude
+								)
+
+								Text.Text = string.format(
+									"%s\nHealth: %.0f / %.0f\nDistance: %d",
+									OtherPlayer.Name,
+									Humanoid.Health,
+									Humanoid.MaxHealth,
+									Distance
+								)
+
+								Text.TextColor3 = OtherPlayer.TeamColor.Color
+							end)
+					end)
+				end
+
+				local function ScanCharacter(OtherPlayer, PlayerData, Character)
+
+					task.spawn(function()
+
+						while StoredValues.Enabled
+							and PlayerData.Character == Character
+							and OtherPlayer.Character == Character
+							and Character.Parent do
+
+							for _, Descendant in ipairs(Character:GetDescendants()) do
+								HighlightPart(Descendant, OtherPlayer)
+							end
+
+							task.wait(1)
+						end
+					end)
+				end
+
+				local function HighlightCharacter(OtherPlayer)
+
+					local PlayerData = StoredValues.Players[OtherPlayer]
+
+					if not PlayerData then
+						return
+					end
+
+					RemoveCharacter(PlayerData)
+
+					local Character = OtherPlayer.Character
+
+					if not Character then
+						return
+					end
+
+					PlayerData.Character = Character
+
+					PlayerData.DescendantConnection =
+						Character.DescendantAdded:Connect(function(Descendant)
+
+							if not StoredValues.Enabled
+								or PlayerData.Character ~= Character then
+								return
+							end
+
+							HighlightPart(Descendant, OtherPlayer)
+
+							if Descendant.Name == "Head"
+								or Descendant:IsA("Humanoid") then
+
+								CreateLabel(OtherPlayer, PlayerData, Character)
+							end
+						end)
+					PlayerData.DescendantRemoving =
+						Character.DescendantRemoving:Connect(function(Descendant)
+
+							if not StoredValues.Enabled
+								or PlayerData.Character ~= Character then
+								return
+							end
+
+							if Descendant:IsA("BasePart") then
+
+								local Highlight = Descendant:FindFirstChild("XRayHighlight")
+
+								if Highlight then
+									Highlight:Destroy()
+								end
+							end
+						end)
+
+					for _, Descendant in ipairs(Character:GetDescendants()) do
+						HighlightPart(Descendant, OtherPlayer)
+					end
+
+					CreateLabel(OtherPlayer, PlayerData, Character)
+					ScanCharacter(OtherPlayer, PlayerData, Character)
+				end
+
+				local function AddPlayer(OtherPlayer)
+
+					if OtherPlayer == Player then
+						return
+					end
+
+					if StoredValues.Players[OtherPlayer] then
+						return
+					end
+
+					local PlayerData = {
+						Player = OtherPlayer,
+						Character = nil,
+					}
+
+					StoredValues.Players[OtherPlayer] = PlayerData
+
+					PlayerData.CharacterAdded =
+						OtherPlayer.CharacterAdded:Connect(function()
+
+							HighlightCharacter(OtherPlayer)
+						end)
+
+					PlayerData.CharacterRemoving =
+						OtherPlayer.CharacterRemoving:Connect(function(Character)
+
+							if PlayerData.Character == Character then
+								RemoveCharacter(PlayerData)
+							end
+						end)
+
+					PlayerData.TeamColorConnection =
+						OtherPlayer:GetPropertyChangedSignal("TeamColor"):Connect(function()
+
+							UpdateTeamColor(PlayerData)
+						end)
+
+					if OtherPlayer.Character then
+						HighlightCharacter(OtherPlayer)
+					end
+				end
+
+				StoredValues.PlayerAdded =
+					Players.PlayerAdded:Connect(AddPlayer)
+
+				StoredValues.PlayerRemoving =
+					Players.PlayerRemoving:Connect(RemovePlayer)
+
+				for _, OtherPlayer in ipairs(Players:GetPlayers()) do
+					AddPlayer(OtherPlayer)
+				end
+			end,
+
+			Disconnect = function()
+
+				local StoredValues = CommandData.ESP.Data.StoredValues
+				local RemovePlayer = CommandData.ESP.Data.RemovePlayer
+
+				StoredValues.Enabled = false
+
+				if StoredValues.PlayerAdded then
+					StoredValues.PlayerAdded:Disconnect()
+				end
+
+				if StoredValues.PlayerRemoving then
+					StoredValues.PlayerRemoving:Disconnect()
+				end
+
+				local PlayersToRemove = {}
+
+				for OtherPlayer in pairs(StoredValues.Players or {}) do
+					table.insert(PlayersToRemove, OtherPlayer)
+				end
+
+				for _, OtherPlayer in ipairs(PlayersToRemove) do
+					RemovePlayer(OtherPlayer)
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return ESP(Args[1])
+		end,
+	}
+end

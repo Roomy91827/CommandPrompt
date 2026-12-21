@@ -1,0 +1,292 @@
+-- Commands.GetPlayerInfo
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local ExecutionType = Ctx.ExecutionType
+	local HttpService = Ctx.HttpService
+	local Players = Ctx.Players
+	local SendOutput = Ctx.SendOutput
+	local UserService = Ctx.UserService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+	local FormatList = Util.FormatList
+
+	local function GetPublicData(URL)
+
+		local Success, Response = pcall(function()
+
+			if ExecutionType == "Executor" then
+				return game:HttpGet(URL)
+			else
+				error("HTTP requests require a server-side handler.")
+			end
+
+		end)
+
+		if not Success then
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "HTTP Request Failed:\n"
+					.. URL .. "\n"
+					.. tostring(Response),
+			})
+
+			return nil
+		end
+
+		local DecodeSuccess, Data = pcall(function()
+			return HttpService:JSONDecode(Response)
+		end)
+
+		if not DecodeSuccess then
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "JSON Decode Failed:\n"
+					.. URL .. "\n"
+					.. tostring(Data),
+			})
+
+			return nil
+		end
+
+		if type(Data) ~= "table" then
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Invalid API Response:\n" .. URL,
+			})
+
+			return nil
+		end
+
+		if Data.errors then
+			SendOutput({
+				Type = "Error",
+				Text = "API Error:\n"
+					.. URL .. "\n"
+					.. tostring(Data.errors),
+			})
+
+			return nil
+		end
+
+		return Data
+	end
+
+	local function GetPlayerInfo(Username)
+
+		local Result = {}
+
+		local Success, UserId = pcall(function()
+			return Players:GetUserIdFromNameAsync(Username)
+		end)
+
+		if not Success then
+			return Fail("Invalid name.")
+		end
+
+		local PlayerObject = Players:GetPlayerByUserId(UserId)
+
+		local InfoSuccess, UserInfos = pcall(function()
+			return UserService:GetUserInfosByUserIdsAsync({UserId})
+		end)
+
+		if not InfoSuccess or not UserInfos[1] then
+			return Ctx.Util.FailCritical("Unable to retrieve user information.")
+		end
+
+		local User = UserInfos[1]
+
+		local Profile = GetPublicData(
+			"https://users.roblox.com/v1/users/" .. UserId
+		)
+
+		local Friends = GetPublicData(
+			"https://friends.roblox.com/v1/users/" .. UserId .. "/friends/count"
+		)
+
+		local Followers = GetPublicData(
+			"https://friends.roblox.com/v1/users/" .. UserId .. "/followers/count"
+		)
+
+		local Following = GetPublicData(
+			"https://friends.roblox.com/v1/users/" .. UserId .. "/followings/count"
+		)
+
+		local Headshot = GetPublicData(
+			"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds="
+				.. UserId .. "&size=150x150&format=Png&isCircular=false"
+		)
+
+		local UsernameHistory = GetPublicData(
+			"https://users.roblox.com/v1/users/" .. UserId
+				.. "/username-history?limit=100&sortOrder=Asc"
+		)
+
+		local AccountAge = "Unavailable"
+		local AccountCreated = "Unavailable"
+
+		if Profile and Profile.created then
+			local Date = DateTime.fromIsoDate(Profile.created)
+
+			if Date then
+				AccountCreated = Date:FormatLocalTime(
+					"YYYY, MMMM D, h:mm A",
+					"en-us"
+				)
+
+				AccountAge = math.floor(
+					(DateTime.now().UnixTimestamp - Date.UnixTimestamp) / 86400
+				) .. " Days"
+			end
+		end
+
+		local PreviousUsernames = {}
+
+		if UsernameHistory and UsernameHistory.data then
+			for _, Entry in ipairs(UsernameHistory.data) do
+				table.insert(PreviousUsernames, Entry.name)
+			end
+		end
+
+		local HeadshotURL = "Unavailable"
+
+		if Headshot and Headshot.data and Headshot.data[1] then
+			HeadshotURL = Headshot.data[1].imageUrl
+		end
+
+		local IsBanned = "Unavailable"
+
+		if Profile and Profile.isBanned ~= nil then
+			IsBanned = Profile.isBanned and "Yes" or "No"
+		end
+
+		local Verified = "Unavailable"
+		if User.HasVerifiedBadge == true then
+			Verified = "Yes"
+		elseif User.HasVerifiedBadge == false then
+			Verified = "No"
+		end
+
+		local Description = "Unavailable"
+		if Profile and Profile.description then
+			if Profile.description == "" then
+				Description = "(No description)"
+			else
+				Description = Profile.description
+			end
+		end
+
+		local MembershipType = "Unavailable"
+		local HasPremium = false
+		local HasPlus = false
+
+		if PlayerObject then
+
+			HasPremium = PlayerObject.MembershipType == Enum.MembershipType.Premium
+			HasPlus = PlayerObject.HasRobloxSubscription
+
+			local DisplayedMembership = {}
+
+			if HasPlus then
+				table.insert(DisplayedMembership, "Roblox Plus")
+			end
+
+			if HasPremium then
+				table.insert(DisplayedMembership, "Premium")
+			end
+
+			if #DisplayedMembership > 0 then
+				MembershipType = table.concat(DisplayedMembership, " and ")
+			else
+				MembershipType = "Free"
+			end
+		end
+
+		local Info = {
+
+			Username = User.Username,
+			DisplayName = User.DisplayName,
+			UserId = User.Id,
+
+			Verified = Verified,
+
+			AccountCreated = AccountCreated,
+			AccountAge = AccountAge,
+			IsBanned = IsBanned,
+			Description = Description,
+
+			MembershipType = MembershipType,
+
+			FriendsCount = Friends and Friends.count or "Unavailable",
+			FollowersCount = Followers and Followers.count or "Unavailable",
+			FollowingCount = Following and Following.count or "Unavailable",
+
+			PreviousUsernames = FormatList(PreviousUsernames),
+
+			HeadshotURL = HeadshotURL,
+
+			ProfileURL = "https://www.roblox.com/users/"
+				.. User.Id .. "/profile",
+		}
+
+		local InfoOrder = {
+			"Username",
+			"DisplayName",
+			"UserId",
+			"Verified",
+			"AccountCreated",
+			"AccountAge",
+			"IsBanned",
+			"Description",
+			"MembershipType",
+			"FriendsCount",
+			"FollowersCount",
+			"FollowingCount",
+			"PreviousUsernames",
+			"HeadshotURL",
+			"ProfileURL",
+		}
+
+		SendOutput({
+			Text = "Player Information:",
+		})
+
+		for _, Key in ipairs(InfoOrder) do
+			SendOutput({
+				Text = Key .. ": " .. tostring(Info[Key]),
+			})
+		end
+
+		Result.Result = "Success"
+		Result.Message = "Displayed player information."
+
+		return Result
+	end
+
+	return {
+		Alias = {"player", "playerinformation", "playerinfo", "whois", "who"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "OtherPlayer", Type = "String"}
+		},
+		Description = "Outputs the information of the specified player.",
+
+		Data = {
+			StoredValues = {},
+			Connect = function()
+
+			end,
+			Disconnect = function()
+
+			end,
+		},
+
+		Callback = function(Args)
+			return GetPlayerInfo(Args[1])
+		end,
+	}
+end

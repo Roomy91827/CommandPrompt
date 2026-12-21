@@ -1,0 +1,101 @@
+-- Commands.Hacking
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local SendOutput = Ctx.SendOutput
+
+	return {
+
+		Alias = {},
+		CleanupOnDeath = false,
+		Hidden = true,
+
+		Args = {},
+		Description = "Toggle Matrix hacking effect",
+
+		Data = {
+			StoredValues = {
+				Active = false,
+			},
+
+			Connect = function()
+				local StoredValues = CommandData.Hacking.Data.StoredValues
+
+				if StoredValues.Active then return end
+				StoredValues.Active = true
+
+
+				task.spawn(function()
+					local Messages = {
+						"[SYSTEM] Initializing secure connection...",
+						"[NETWORK] Scanning available nodes...",
+						"[ACCESS] Bypassing firewall...",
+						"[ENCRYPTION] Decrypting RSA-4096...",
+						"[SYSTEM] Injecting packets...",
+						"[ACCESS] Root access granted.",
+						"[NETWORK] Routing through proxy...",
+						"[DATABASE] Extracting records...",
+						"[SYSTEM] Connection established.",
+						"[SECURITY] Spoofing IP address...",
+						"[ENCRYPTION] Decryption complete.",
+						"[SYSTEM] Running diagnostics...",
+						"[ACCESS] Authentication successful.",
+					}
+
+					local Characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@#$%&*"
+
+					local function RandomString(Length)
+						local Result = ""
+
+						for i = 1, Length do
+							local Index = math.random(1, #Characters)
+							Result ..= Characters:sub(Index, Index)
+						end
+
+						return Result
+					end
+
+					for _, Message in ipairs(Messages) do
+						if not StoredValues.Active then return end
+
+						SendOutput({
+							Type = Color3.fromRGB(0, 255, 65),
+							Text = Message
+						})
+
+						task.wait(0.3)
+					end
+
+					while StoredValues.Active do
+						SendOutput({
+							Type = Color3.fromRGB(0, 255, 65),
+							Text = RandomString(math.random(35, 75))
+						})
+
+						task.wait()
+					end
+				end)
+			end,
+
+			Disconnect = function()
+				local StoredValues = CommandData.Hacking.Data.StoredValues
+				StoredValues.Active = false
+			end,
+		},
+
+		Callback = function()
+			local StoredValues = CommandData.Hacking.Data.StoredValues
+
+			if StoredValues.Active then
+				CommandData.Hacking.Data.Disconnect()
+			else
+				CommandData.Hacking.Data.Connect()
+			end
+
+			return {
+				Type = "Success",
+			}
+		end,
+	}
+end

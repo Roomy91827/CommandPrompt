@@ -1,0 +1,100 @@
+-- Commands.Reload
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local CommandPromptGUI = Ctx.CommandPromptGUI
+	local ExecutionType = Ctx.ExecutionType
+	local TweenGUIClose = Ctx.TweenGUIClose
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	return {
+		Alias = {"re", "restart", "update"},
+		CleanupOnDeath = false,
+
+		Args = {},
+
+		Description = "Disconnects everything and reloads CommandPrompt.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+			end,
+
+			Disconnect = function()
+
+			end,
+		},
+
+		Callback = function(Args)
+
+			local Result = {}
+
+			local URL = "https://raw.githubusercontent.com/Roomy91827/CommandPrompt/refs/heads/main/Loader"
+
+			if ExecutionType ~= "Executor" then
+				return Fail("This requires an executor to run.")
+			end
+
+			local Success, Source = pcall(function()
+				return game:HttpGet(URL)
+			end)
+
+			if not Success then
+				return Ctx.Util.FailCritical("Failed to download CommandPrompt.")
+			end
+
+			local Compiled, ErrorMessage = loadstring(Source)
+
+			if not Compiled then
+				return Ctx.Util.FailCritical("Compilation failed: " .. tostring(ErrorMessage))
+			end
+
+			task.defer(function()
+
+				for CommandName, Command in pairs(CommandData) do
+
+					local Data = Command.Data
+					local StoredValues = Data and Data.StoredValues
+
+					if StoredValues and next(StoredValues) then
+
+						if Data.Disconnect then
+
+							local DisconnectSuccess, DisconnectError = pcall(function()
+								Data.Disconnect(StoredValues)
+							end)
+
+							if not DisconnectSuccess then
+								warn("Failed to disconnect " .. CommandName .. ": " .. tostring(DisconnectError))
+							end
+
+						end
+
+						table.clear(StoredValues)
+
+					end
+
+				end
+
+				TweenGUIClose()
+				CommandPromptGUI:Destroy()
+
+				local RunSuccess, RunError = pcall(Compiled)
+
+				if not RunSuccess then
+					warn("CommandPrompt reload failed: " .. tostring(RunError))
+				end
+
+			end)
+
+			Result.Result = "Success"
+			Result.Message = "CommandPrompt is restarting..."
+
+			return Result
+		end,
+	}
+end

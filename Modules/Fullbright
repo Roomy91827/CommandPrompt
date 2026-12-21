@@ -1,0 +1,111 @@
+-- Commands.Fullbright
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Lighting = Ctx.Lighting
+	local Player = Ctx.Player
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+
+	local function Fullbright(Player, Toggle)
+
+		local Result = {}
+
+		local Data = CommandData.Fullbright.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("Fullbright isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			Result.Result = "Success"
+			Result.Message = "Fullbright disabled."
+			StoredValues.Active = false
+			return Result
+		end
+
+		if StoredValues.Connection then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect()
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.OriginalValues = ConnectionData.OriginalValues
+
+		Result.Result = "Success"
+		Result.Message = "Fullbright enabled."
+		StoredValues.Active = true
+
+		return Result
+	end
+
+	return {
+		Alias = {"bright", "fb"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{Name = "Toggle", Type = "Boolean"}
+		},
+		Description = "Lights the entire workspace.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+				local Result = {}
+
+				local OriginalValues = {
+					Brightness = Lighting.Brightness,
+					Ambient = Lighting.Ambient,
+					OutdoorAmbient = Lighting.OutdoorAmbient,
+					ExposureCompensation = Lighting.ExposureCompensation
+				}
+
+				local Connection = RunService.Heartbeat:Connect(function()
+
+					Lighting.Brightness = 3
+					Lighting.Ambient = Color3.fromRGB(180, 180, 180)
+					Lighting.OutdoorAmbient = Color3.fromRGB(180, 180, 180)
+					Lighting.ExposureCompensation = 1
+
+				end)
+
+				Result.Connection = Connection
+				Result.OriginalValues = OriginalValues
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Connection then
+					StoredValues.Connection:Disconnect()
+				end
+
+				local OriginalValues = StoredValues.OriginalValues
+
+				if OriginalValues then
+					Lighting.Brightness = OriginalValues.Brightness
+					Lighting.Ambient = OriginalValues.Ambient
+					Lighting.OutdoorAmbient = OriginalValues.OutdoorAmbient
+					Lighting.ExposureCompensation =
+						OriginalValues.ExposureCompensation
+				end
+
+				table.clear(StoredValues)
+			end,
+		},
+
+		Callback = function(Args)
+			return Fullbright(Player, Args[1])
+		end,
+	}
+end

@@ -1,0 +1,143 @@
+-- Commands.IncreasePerformance
+-- Returns function(Ctx) -> command definition. Loaded by the Commands loader in Client.
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local Lighting = Ctx.Lighting
+	local Util = Ctx.Util
+	local Fail = Util.Fail
+	local Succeed = Util.Succeed
+
+	local LightingProperties = {
+		"GlobalShadows",
+		"FogEnd",
+		"EnvironmentDiffuseScale",
+		"EnvironmentSpecularScale",
+	}
+
+	local function IncreasePerformance(Toggle)
+
+		local Data = CommandData.IncreasePerformance.Data
+		local StoredValues = Data.StoredValues
+
+		if not Toggle then
+
+			if not StoredValues.Active then
+				return Fail("IncreasePerformance isn't active.")
+			end
+
+			Data.Disconnect(StoredValues)
+
+			return Succeed("Performance boost disabled. Textures and decals it removed come back when you rejoin.")
+		end
+
+		if StoredValues.Active then
+			Data.Disconnect(StoredValues)
+		end
+
+		local ConnectionData = Data.Connect()
+
+		StoredValues.Connection = ConnectionData.Connection
+		StoredValues.OriginalLighting = ConnectionData.OriginalLighting
+		StoredValues.Active = true
+
+		return Succeed("Performance boost enabled.")
+	end
+
+	return {
+		Alias = {"pingraise", "fpsboost", "fpsraise", "pingboost", "slowmode", "boostfps", "nolag"},
+		CleanupOnDeath = false,
+
+		Args = {
+			{
+				Name = "Toggle",
+				Type = "Boolean",
+			}
+		},
+		Description = "Increases performance.",
+
+		Data = {
+			StoredValues = {},
+
+			Connect = function()
+
+				local Result = {}
+
+				Result.OriginalLighting = {}
+
+				for _, Property in ipairs(LightingProperties) do
+					Result.OriginalLighting[Property] = Lighting[Property]
+				end
+
+				-- Writing RenderFidelity is blocked outside executors, so stop trying after the first refusal
+				local CanSetFidelity = true
+
+				local function CheckObject(Object)
+
+					if Object:IsA("MaterialVariant") then
+						Object:Destroy()
+
+					elseif Object:IsA("Decal") or Object:IsA("Texture") then
+						Object:Destroy()
+
+					elseif Object:IsA("MeshPart") then
+						if CanSetFidelity then
+							CanSetFidelity = pcall(function()
+								Object.RenderFidelity = Enum.RenderFidelity.Performance
+							end)
+						end
+
+					elseif Object:IsA("ParticleEmitter")
+						or Object:IsA("Trail")
+						or Object:IsA("Beam")
+						or Object:IsA("PointLight")
+						or Object:IsA("SpotLight")
+						or Object:IsA("SurfaceLight")
+						or Object:IsA("PostEffect")
+						or Object:IsA("Fire")
+						or Object:IsA("Smoke")
+						or Object:IsA("Sparkles") then
+
+						Object.Enabled = false
+					end
+				end
+
+				Lighting.GlobalShadows = false
+				Lighting.FogEnd = 100000
+				Lighting.EnvironmentDiffuseScale = 0
+				Lighting.EnvironmentSpecularScale = 0
+
+				for _, Object in ipairs(workspace:GetDescendants()) do
+					CheckObject(Object)
+				end
+
+				Result.Connection = workspace.DescendantAdded:Connect(CheckObject)
+
+				return Result
+			end,
+
+			Disconnect = function(StoredValues)
+
+				if StoredValues.Connection then
+					StoredValues.Connection:Disconnect()
+					StoredValues.Connection = nil
+				end
+
+				if StoredValues.OriginalLighting then
+
+					for Property, Value in pairs(StoredValues.OriginalLighting) do
+						Lighting[Property] = Value
+					end
+
+					StoredValues.OriginalLighting = nil
+				end
+
+				StoredValues.Active = false
+			end,
+		},
+
+		Callback = function(Args)
+			return IncreasePerformance(Args[1])
+		end,
+	}
+end
