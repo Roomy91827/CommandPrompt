@@ -1,0 +1,234 @@
+-- Modules.Progress
+-- A Write-Progress style pane in the classic Windows PowerShell look: an activity line, a status line, an
+-- [ooo   ] bar and a current operation line, drawn in yellow on dark cyan like the real console does.
+-- One pane is shared by the Loader (while it downloads files) and Client (while it starts up), so this returns
+-- a single table of functions, not a function(Ctx).
+--
+--   Progress.Attach(Gui)                   find Gui.ProgressFrame (returns false if it is missing)
+--   Progress.Begin(Activity, Total, Done)  start tracking Total units of work, Done of them already finished.
+--                                          Does nothing if a run is already going, so Client can call it freely.
+--   Progress.Next(Status, Operation)       the unit before this one is finished, now working on Status.
+--                                          Operation is the last line; it defaults to "N% complete".
+--   Progress.Set(Status, Operation, Part)  change the text only. Part (0 to 1) is how far into the current unit we are.
+--   Progress.AddUnits(Count)               the plan grew, e.g. a list turned out longer than expected
+--   Progress.Finish()                      everything is done: fill the bar, then close the pane
+--
+-- Every call that changes the pane waits one frame (Progress.YieldOnUpdate) so it really is drawn. Executors block
+-- the whole script during HttpGet, so without that the bar would only show its last position.
+-- To track a new loadstring in the Loader: Progress.Next("Downloading Name") before it and count it in Total.
+
+local RunService = game:GetService("RunService")
+local TextService = game:GetService("TextService")
+
+local Progress = {
+	-- How many Progress.Next calls Client makes while it starts up. The Loader reserves this many units after its
+	-- last download, so the bar never has to move backwards when Client takes over.
+	ClientSteps = 10,
+	YieldOnUpdate = true,
+
+	Active = false,
+	Activity = "",
+	Status = "",
+	Operation = nil,
+	Total = 1,
+	Done = 0,
+	Pending = false, -- a unit has been started with Next and is not finished yet
+	Part = 0,
+}
+
+local Frame, Pane, Labels
+local ResizeConnection
+local Columns = 60
+local CharWidth = 7
+local Run = 0 -- changes on every Begin, so an old Finish timer can't close a newer run
+
+local Indent = {
+	Activity = " ",
+	Status = "   ",
+	Bar = "   ",
+	Operation = "   ",
+}
+
+local function MeasureCharWidth(Label)
+	-- Inconsolata is monospaced: every character is half an em wide
+	local Width = Label.TextSize * 0.5
+
+	local Success, Result = pcall(function()
+		local Params = Instance.new("GetTextBoundsParams")
+		Params.Text = string.rep("o", 40)
+		Params.Font = Label.FontFace
+		Params.Size = Label.TextSize
+		Params.Width = 100000
+
+		return TextService:GetTextBoundsAsync(Params).X / 40
+	end)
+
+	if Success and type(Result) == "number" and Result > 0 then
+		Width = Result
+	end
+
+	return Width
+end
+
+local function UpdateColumns()
+	if Pane then
+		Columns = math.max(24, math.floor(Pane.AbsoluteSize.X / CharWidth) - 1)
+	end
+end
+
+-- Like the console, a line that is too long is cut off at the edge of the pane
+local function Fit(Text)
+	Text = string.gsub(tostring(Text), "[\r\n]+", " ")
+
+	return string.sub(Text, 1, Columns)
+end
+
+local function GetFraction()
+	local Partial = Progress.Pending and Progress.Part or 0
+
+	return math.clamp((Progress.Done + Partial) / math.max(1, Progress.Total), 0, 1)
+end
+
+local function Render()
+	if not Labels then
+		return
+	end
+
+	local Fraction = GetFraction()
+	local BarWidth = math.max(4, Columns - #Indent.Bar - 2)
+	local Filled = math.floor(Fraction * BarWidth)
+
+	Labels.Activity.Text = Fit(Indent.Activity .. Progress.Activity)
+	Labels.Status.Text = Fit(Indent.Status .. Progress.Status)
+	Labels.Bar.Text = Indent.Bar .. "[" .. string.rep("o", Filled) .. string.rep(" ", BarWidth - Filled) .. "]"
+	Labels.Operation.Text = Fit(Indent.Operation .. (Progress.Operation or string.format("%d%% complete", math.floor(Fraction * 100))))
+end
+
+local function Yield()
+	if Progress.YieldOnUpdate and Frame and Frame.Visible then
+		RunService.Heartbeat:Wait()
+	end
+end
+
+function Progress.Attach(Gui)
+	local Found = Gui and Gui:FindFirstChild("ProgressFrame")
+	local FoundPane = Found and Found:FindFirstChild("Pane")
+
+	if not FoundPane then
+		return false
+	end
+
+	local Found4 = {
+		Activity = FoundPane:FindFirstChild("ActivityLabel"),
+		Status = FoundPane:FindFirstChild("StatusLabel"),
+		Bar = FoundPane:FindFirstChild("BarLabel"),
+		Operation = FoundPane:FindFirstChild("OperationLabel"),
+	}
+
+	if not (Found4.Activity and Found4.Status and Found4.Bar and Found4.Operation) then
+		return false
+	end
+
+	Frame, Pane, Labels = Found, FoundPane, Found4
+	CharWidth = MeasureCharWidth(Labels.Bar)
+
+	if ResizeConnection then
+		ResizeConnection:Disconnect()
+	end
+
+	ResizeConnection = Pane:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		UpdateColumns()
+		Render()
+	end)
+
+	UpdateColumns()
+	Frame.Visible = Progress.Active
+	Render()
+
+	return true
+end
+
+function Progress.Begin(Activity, Total, Done)
+	if Progress.Active then
+		return
+	end
+
+	Run += 1
+	Progress.Active = true
+	Progress.Activity = Activity or "Working"
+	Progress.Status = ""
+	Progress.Operation = nil
+	Progress.Total = math.max(1, Total or 1)
+	Progress.Done = Done or 0
+	Progress.Pending = false
+	Progress.Part = 0
+
+	if Frame then
+		Frame.Visible = true
+	end
+
+	Render()
+	Yield()
+end
+
+function Progress.Next(Status, Operation)
+	if not Progress.Active then
+		return
+	end
+
+	if Progress.Pending then
+		Progress.Done = math.min(Progress.Total, Progress.Done + 1)
+	end
+
+	Progress.Pending = true
+	Progress.Part = 0
+	Progress.Status = Status or Progress.Status
+	Progress.Operation = Operation
+
+	Render()
+	Yield()
+end
+
+function Progress.Set(Status, Operation, Part)
+	if not Progress.Active then
+		return
+	end
+
+	Progress.Status = Status or Progress.Status
+	Progress.Operation = Operation
+
+	if Part then
+		Progress.Part = math.clamp(Part, 0, 1)
+	end
+
+	Render()
+	Yield()
+end
+
+function Progress.AddUnits(Count)
+	Progress.Total += Count
+	Render()
+end
+
+function Progress.Finish()
+	if not Progress.Active then
+		return
+	end
+
+	Progress.Done = Progress.Total
+	Progress.Pending = false
+	Progress.Part = 0
+	Progress.Operation = nil
+	Progress.Active = false
+	Render()
+
+	local ThisRun = Run
+
+	task.delay(0.35, function()
+		if ThisRun == Run and not Progress.Active and Frame then
+			Frame.Visible = false
+		end
+	end)
+end
+
+return Progress
