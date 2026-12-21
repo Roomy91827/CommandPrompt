@@ -1,0 +1,12 @@
+-- Modules.WaypointStore
+-- Shared waypoint storage for the waypoint commands. Required once, so every command sees the same table.
+
+local Store = {}
+
+Store.Waypoints = {}
+
+function Store.FormatVector(Vector)
+	return string.format("%.1f, %.1f, %.1f", Vector.X, Vector.Y, Vector.Z)
+end
+
+return Store

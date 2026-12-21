@@ -1,0 +1,93 @@
+-- Modules.Enforcer
+-- Builds "keep this property at a value until restored" commands (FOV, gravity, zoom, ...).
+-- Usage: require(Ctx.Modules.Enforcer)(Ctx).Make(CommandName, Label, Options) -> {Run, Disconnect}
+
+return function(Ctx)
+	local CommandData = Ctx.CommandData
+	local RunService = Ctx.RunService
+	local Util = Ctx.Util
+	local Succeed, Fail = Util.Succeed, Util.Fail
+
+	local BindCount = 0
+
+	local function Bind(Mode, Callback)
+		if Mode == "Camera" then
+			BindCount += 1
+			local BindName = "CommandPromptEnforcer" .. BindCount
+
+			RunService:BindToRenderStep(BindName, Enum.RenderPriority.Camera.Value + 1, Callback)
+
+			return {
+				Disconnect = function()
+					pcall(function()
+						RunService:UnbindFromRenderStep(BindName)
+					end)
+				end,
+			}
+		end
+
+		return RunService.Heartbeat:Connect(Callback)
+	end
+
+	local Enforcer = {}
+
+	function Enforcer.Make(CommandName, Label, Options)
+		local Module = {}
+
+		Module.Disconnect = function(StoredValues)
+			if StoredValues.Connection then
+				StoredValues.Connection:Disconnect()
+			end
+
+			if StoredValues.Active and StoredValues.Original ~= nil then
+				pcall(Options.Restore or Options.Set, StoredValues.Original)
+			end
+
+			table.clear(StoredValues)
+		end
+
+		Module.Run = function(Value, Toggle)
+			local StoredValues = CommandData[CommandName].Data.StoredValues
+
+			if not Toggle then
+				if not StoredValues.Active then
+					return Fail(Label .. " isn't active.")
+				end
+
+				Module.Disconnect(StoredValues)
+				return Succeed(Label .. " restored.")
+			end
+
+			if Options.Validate then
+				local Valid, Message = Options.Validate(Value)
+				if not Valid then
+					return Fail(Message)
+				end
+			end
+
+			local Original = StoredValues.Original
+
+			if not StoredValues.Active then
+				Original = Options.Get()
+			end
+
+			if StoredValues.Connection then
+				StoredValues.Connection:Disconnect()
+			end
+
+			StoredValues.Original = Original
+			StoredValues.Active = true
+			StoredValues.Connection = Bind(Options.Mode, function()
+				Options.Set(Value)
+			end)
+
+			Options.Set(Value)
+
+			return Succeed(Options.Message(Value))
+		end
+
+		return Module
+	end
+
+	return Enforcer
+end

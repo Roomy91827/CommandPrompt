@@ -1,0 +1,528 @@
+-- Modules.Keybinds
+-- Every rebindable key and button lives here. Nothing else hard-codes these, so two actions can
+-- never share one: Set() refuses an input that another action already holds.
+--
+-- Plain table module (like Modules.Settings), shared by Client, the commands, Autocomplete and Modules.SettingsUI.
+-- It works with the default inputs even before Init, so it is safe to require early.
+--
+-- Every action has up to two binds, called schemes:
+--   "Key"  a keyboard key. Actions with AllowMouse (Right Click Teleport) can also take Right or Middle Mouse.
+--   "Pad"  a gamepad button. Only actions that have a PadDefault have one.
+-- Keyboard players change theirs in Settings > Keybinds, gamepad players in Settings > Gamepad Keybinds.
+-- Scheme is "Key" (also what you get when you leave it out) or "Pad".
+--
+-- API (dot calls):
+--   Keybinds.Init(Settings)          once, at startup: loads the saved binds (Settings = the Modules.Settings store)
+--   Keybinds.Matches(Id, Input)      true when Input (an InputObject, or a KeyCode) is the key or the pad button bound to that action
+--   Keybinds.Get(Id, Scheme)         the KeyCode (or mouse UserInputType) bound to the action (nil = unbound)
+--   Keybinds.Set(Id, Item)           Item is a KeyCode or a mouse UserInputType; the scheme follows from the item
+--                                    -> true  |  false, reason, otherActionId
+--   Keybinds.Validate(Id, Item)      the same checks as Set, without changing anything
+--   Keybinds.Holder(Item)            the action id that holds this key or button, or nil
+--   Keybinds.KeyName(Item)           friendly name, like "Right Alt", "L3" or "Right Mouse"
+--   Keybinds.IsDefault(Id, Scheme)   true when the action still has its default
+--   Keybinds.GetActions(Scheme)      list of { Id, Name, Description, Key, Default } (Pad: only actions with a gamepad button)
+--   Keybinds.ResetAll()              every action back to its defaults, both schemes
+--   Keybinds.OnChanged(Fn)           Fn(Id) runs after a bind changes; returns a function that stops listening
+--   Keybinds.SetCapturing(Bool)      while the settings window waits for a press, Matches returns false,
+--                                    so the input being picked doesn't also fire its action
+--
+-- Fly and Freecam move with Roblox's own movement controls (Humanoid.MoveDirection), so they follow the
+-- game's controls and are not in this list. Left Mouse, A, B, Start, Select and the sticks are never bindable.
+--
+-- Saved as one setting per action and scheme: Keybind_<Id> and Padbind_<Id> = the KeyCode / UserInputType name (see Modules.Settings).
+
+local Keybinds = {}
+
+-- NoTyping: the action is active while you type (or while a game textbox could be focused), so it can't sit on a key that types a character.
+-- AllowMouse: Right and Middle Mouse can be bound too.
+-- PadDefault: the gamepad button (no PadDefault = no gamepad bind). PadDescription is used instead of Description for it.
+local Actions = {
+	{
+		Id = "Reopen", Name = "Reopen Window", Default = Enum.KeyCode.RightAlt, PadDefault = Enum.KeyCode.DPadUp, NoTyping = true,
+		Description = "Brings the window back after you hide it.",
+	},
+	{
+		Id = "Focus", Name = "Focus Prompt", Default = Enum.KeyCode.F6, PadDefault = Enum.KeyCode.ButtonX, NoTyping = true,
+		Description = "Clicks into the prompt while the window is open.",
+	},
+	{
+		Id = "VTeleport", Name = "V Forward Teleport", Default = Enum.KeyCode.V, PadDefault = Enum.KeyCode.ButtonL3,
+		Description = "Dashes you forward while the VFowardTeleport command is on.",
+	},
+	{
+		Id = "RightClickTP", Name = "Right Click Teleport", Default = Enum.UserInputType.MouseButton2, PadDefault = Enum.KeyCode.ButtonL2, AllowMouse = true,
+		Description = "Teleports you to your cursor while the RightClickTP command is on. Pick a keyboard key, Right Mouse or Middle Mouse.",
+		PadDescription = "Teleports you to the centre of the screen while the RightClickTP command is on.",
+	},
+	{
+		Id = "AcceptSuggestion", Name = "Accept Suggestion", Default = Enum.KeyCode.Tab, PadDefault = Enum.KeyCode.ButtonR1, NoTyping = true,
+		Description = "Fills in the grey suggestion. Hold Shift with it to step back through the suggestions.",
+		PadDescription = "Fills in the selected suggestion.",
+	},
+	{
+		Id = "AcceptSuggestionAlt", Name = "Accept Suggestion (Second Key)", Default = Enum.KeyCode.Right, NoTyping = true,
+		Description = "A second key that fills in the suggestion when the cursor is at the end of the line.",
+	},
+	{
+		Id = "NextSuggestion", Name = "Next Suggestion", Default = Enum.KeyCode.Down, PadDefault = Enum.KeyCode.ButtonL1, NoTyping = true,
+		Description = "Moves to the next suggestion.",
+	},
+	{
+		Id = "PrevSuggestion", Name = "Previous Suggestion", Default = Enum.KeyCode.Up, NoTyping = true,
+		Description = "Moves back to the previous suggestion.",
+	},
+}
+
+local ById = {}
+
+for _, Action in ipairs(Actions) do
+	ById[Action.Id] = Action
+end
+
+-- Keys no action may use: Escape cancels a pick, Return/Backspace edit the prompt, Shift is how Accept steps backwards.
+local Reserved = {
+	[Enum.KeyCode.Unknown] = true,
+	[Enum.KeyCode.Escape] = true,
+	[Enum.KeyCode.Return] = true,
+	[Enum.KeyCode.Backspace] = true,
+	[Enum.KeyCode.LeftShift] = true,
+	[Enum.KeyCode.RightShift] = true,
+}
+
+-- Gamepad buttons no action may use: A presses the row's own button in the settings window, B cancels a pick,
+-- Start/Select belong to the system menu, and the sticks move constantly.
+local PadReserved = {
+	[Enum.KeyCode.Unknown] = true,
+	[Enum.KeyCode.ButtonA] = true,
+	[Enum.KeyCode.ButtonB] = true,
+	[Enum.KeyCode.ButtonStart] = true,
+	[Enum.KeyCode.ButtonSelect] = true,
+	[Enum.KeyCode.Thumbstick1] = true,
+	[Enum.KeyCode.Thumbstick2] = true,
+}
+
+-- Left Mouse is how every button is clicked, so only these two can be bound
+local MouseAllowed = {
+	[Enum.UserInputType.MouseButton2] = true,
+	[Enum.UserInputType.MouseButton3] = true,
+}
+
+-- The old "Reopen Key" setting stored a number: 1 to 4 in this order
+local LegacyReopen = {
+	Enum.KeyCode.RightAlt,
+	Enum.KeyCode.RightControl,
+	Enum.KeyCode.Insert,
+	Enum.KeyCode.Home,
+}
+
+local DigitNames = {
+	Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
+	Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9",
+}
+
+local PadNames = {
+	ButtonX = "Button X", ButtonY = "Button Y", ButtonA = "Button A", ButtonB = "Button B",
+	ButtonL1 = "L1", ButtonR1 = "R1", ButtonL2 = "L2", ButtonR2 = "R2", ButtonL3 = "L3", ButtonR3 = "R3",
+	ButtonStart = "Start", ButtonSelect = "Select",
+	DPadUp = "D-Pad Up", DPadDown = "D-Pad Down", DPadLeft = "D-Pad Left", DPadRight = "D-Pad Right",
+	Thumbstick1 = "Left Stick", Thumbstick2 = "Right Stick",
+}
+
+local MouseNames = {
+	MouseButton1 = "Left Mouse",
+	MouseButton2 = "Right Mouse",
+	MouseButton3 = "Middle Mouse",
+}
+
+local Store = nil
+local Capturing = false
+local CurrentKey = {}
+local CurrentPad = {}
+local Listeners = {}
+
+for _, Action in ipairs(Actions) do
+	CurrentKey[Action.Id] = Action.Default
+	CurrentPad[Action.Id] = Action.PadDefault
+end
+
+local function SaveKey(Id, Scheme)
+	return (Scheme == "Pad" and "Padbind_" or "Keybind_") .. Id
+end
+
+local function Fire(Id)
+	local Copy = {}
+
+	for Token, Callback in pairs(Listeners) do
+		Copy[Token] = Callback
+	end
+
+	for _, Callback in pairs(Copy) do
+		pcall(Callback, Id)
+	end
+end
+
+-- Keys that type a character (letters, digits, space, punctuation, keypad)
+local function IsTypingKey(Key)
+	local Value = Key.Value
+
+	return (Value >= 32 and Value <= 126) or (Value >= 256 and Value <= 272)
+end
+
+-- Gamepad buttons are the KeyCodes named Button..., DPad... and Thumbstick...
+local function IsPadKey(Item)
+	return typeof(Item) == "EnumItem"
+		and Item.EnumType == Enum.KeyCode
+		and (string.find(Item.Name, "^Button") ~= nil
+			or string.find(Item.Name, "^DPad") ~= nil
+			or string.find(Item.Name, "^Thumbstick") ~= nil)
+end
+
+local function SchemeOf(Item)
+	return IsPadKey(Item) and "Pad" or "Key"
+end
+
+-- A saved name back to a KeyCode, or to Right / Middle Mouse
+local function Decode(Name)
+	if type(Name) ~= "string" then
+		return nil
+	end
+
+	local Found, Item = pcall(function()
+		return Enum.KeyCode[Name]
+	end)
+
+	if Found and typeof(Item) == "EnumItem" then
+		return Item
+	end
+
+	local MouseFound, MouseItem = pcall(function()
+		return Enum.UserInputType[Name]
+	end)
+
+	if MouseFound and typeof(MouseItem) == "EnumItem" and MouseAllowed[MouseItem] then
+		return MouseItem
+	end
+
+	return nil
+end
+
+function Keybinds.KeyName(Item)
+	if not Item then
+		return "None"
+	end
+
+	if Item.EnumType == Enum.UserInputType then
+		return MouseNames[Item.Name] or Item.Name
+	end
+
+	if PadNames[Item.Name] then
+		return PadNames[Item.Name]
+	end
+
+	if DigitNames[Item.Name] then
+		return DigitNames[Item.Name]
+	end
+
+	-- RightAlt -> Right Alt, LeftBracket -> Left Bracket (F6 stays F6)
+	local Name = string.gsub(Item.Name, "(%l)(%u)", "%1 %2")
+
+	return Name
+end
+
+-- Checks an input against the action's rules. Returns the scheme it would be bound under ("Key" or "Pad"),
+-- or false and the reason. Does not look at what other actions hold.
+local function Check(Action, Item)
+	if typeof(Item) ~= "EnumItem" or (Item.EnumType ~= Enum.KeyCode and Item.EnumType ~= Enum.UserInputType) then
+		return false, "That isn't a key or a button."
+	end
+
+	local Name = Keybinds.KeyName(Item)
+
+	if Item.EnumType == Enum.UserInputType then
+		if not MouseAllowed[Item] then
+			return false, Name .. " can't be used as a keybind."
+		end
+
+		if not Action.AllowMouse then
+			return false, Name .. " can't be used for " .. Action.Name .. ". Pick a keyboard key."
+		end
+
+		return "Key"
+	end
+
+	if IsPadKey(Item) then
+		if not Action.PadDefault then
+			return false, Action.Name .. " has no gamepad button."
+		end
+
+		if PadReserved[Item] then
+			return false, Name .. " can't be used as a gamepad keybind."
+		end
+
+		return "Pad"
+	end
+
+	if Reserved[Item] then
+		return false, Name .. " can't be used as a keybind."
+	end
+
+	if Action.NoTyping and IsTypingKey(Item) then
+		return false, Name .. " types a character, so it can't be used for " .. Action.Name
+			.. ". Pick a function, arrow, or modifier key."
+	end
+
+	return "Key"
+end
+
+function Keybinds.Holder(Item)
+	if not Item then
+		return nil
+	end
+
+	for _, Action in ipairs(Actions) do
+		if CurrentKey[Action.Id] == Item or CurrentPad[Action.Id] == Item then
+			return Action.Id
+		end
+	end
+
+	return nil
+end
+
+function Keybinds.Validate(Id, Item)
+	local Action = ById[Id]
+
+	if not Action then
+		return false, "Unknown keybind."
+	end
+
+	local Scheme, Reason = Check(Action, Item)
+
+	if not Scheme then
+		return false, Reason
+	end
+
+	local Other = Keybinds.Holder(Item)
+
+	if Other and Other ~= Id then
+		return false, Keybinds.KeyName(Item) .. " is already used by " .. ById[Other].Name
+			.. ". Change that one first.", Other
+	end
+
+	return true
+end
+
+function Keybinds.Set(Id, Item)
+	local Ok, Message, Other = Keybinds.Validate(Id, Item)
+
+	if not Ok then
+		return false, Message, Other
+	end
+
+	local Scheme = SchemeOf(Item)
+
+	if Scheme == "Pad" then
+		CurrentPad[Id] = Item
+	else
+		CurrentKey[Id] = Item
+	end
+
+	if Store then
+		Store.Set(SaveKey(Id, Scheme), Item.Name)
+	end
+
+	Fire(Id)
+
+	return true
+end
+
+function Keybinds.Get(Id, Scheme)
+	if Scheme == "Pad" then
+		return CurrentPad[Id]
+	end
+
+	return CurrentKey[Id]
+end
+
+-- Input is an InputObject (mouse buttons and gamepad buttons need the whole object) or just a KeyCode
+function Keybinds.Matches(Id, Input)
+	if Capturing or Input == nil then
+		return false
+	end
+
+	local Key = CurrentKey[Id]
+	local Pad = CurrentPad[Id]
+
+	if typeof(Input) == "EnumItem" then
+		return Input ~= Enum.KeyCode.Unknown and (Input == Key or Input == Pad)
+	end
+
+	local Code = Input.KeyCode
+
+	if Code ~= Enum.KeyCode.Unknown then
+		return Code == Key or Code == Pad
+	end
+
+	return Key ~= nil and Key == Input.UserInputType
+end
+
+function Keybinds.IsDefault(Id, Scheme)
+	local Action = ById[Id]
+
+	if not Action then
+		return false
+	end
+
+	if Scheme == "Pad" then
+		return CurrentPad[Id] == Action.PadDefault
+	end
+
+	return CurrentKey[Id] == Action.Default
+end
+
+function Keybinds.GetActions(Scheme)
+	local Pad = Scheme == "Pad"
+	local List = {}
+
+	for _, Action in ipairs(Actions) do
+		if not Pad or Action.PadDefault then
+			local Entry = {
+				Id = Action.Id,
+				Name = Action.Name,
+			}
+
+			if Pad then
+				Entry.Description = Action.PadDescription or Action.Description
+				Entry.Key = CurrentPad[Action.Id]
+				Entry.Default = Action.PadDefault
+			else
+				Entry.Description = Action.Description
+				Entry.Key = CurrentKey[Action.Id]
+				Entry.Default = Action.Default
+			end
+
+			table.insert(List, Entry)
+		end
+	end
+
+	return List
+end
+
+function Keybinds.SetCapturing(Value)
+	Capturing = Value == true
+end
+
+function Keybinds.OnChanged(Callback)
+	local Token = {}
+
+	Listeners[Token] = Callback
+
+	return function()
+		Listeners[Token] = nil
+	end
+end
+
+function Keybinds.ResetAll()
+	for _, Action in ipairs(Actions) do
+		CurrentKey[Action.Id] = Action.Default
+		CurrentPad[Action.Id] = Action.PadDefault
+
+		if Store then
+			Store.Delete(SaveKey(Action.Id, "Key"))
+
+			if Action.PadDefault then
+				Store.Delete(SaveKey(Action.Id, "Pad"))
+			end
+		end
+	end
+
+	if Store then
+		Store.Delete("ReopenKey")
+	end
+
+	for _, Action in ipairs(Actions) do
+		Fire(Action.Id)
+	end
+end
+
+function Keybinds.Init(Settings)
+	Store = Settings
+
+	local Taken = {}
+	local Migrated = false
+
+	-- Keyboard (and mouse) binds
+	for _, Action in ipairs(Actions) do
+		local Key = nil
+		local Saved = Store and Store.Get(SaveKey(Action.Id, "Key"), nil)
+
+		Key = Decode(Saved)
+
+		-- Carry the old Reopen Key setting over once
+		if Key == nil and Action.Id == "Reopen" and Store then
+			local Old = Store.Get("ReopenKey", nil)
+
+			if type(Old) == "number" and LegacyReopen[Old] then
+				Key = LegacyReopen[Old]
+				Migrated = true
+			end
+		end
+
+		if Key == nil then
+			Key = Action.Default
+		end
+
+		-- A saved key has to pass today's rules, be a keyboard/mouse input and not clash with an earlier action (only a hand-edited file can)
+		if Check(Action, Key) ~= "Key" or Taken[Key] then
+			Key = Action.Default
+		end
+
+		if Taken[Key] then
+			Key = nil
+		end
+
+		if Key then
+			Taken[Key] = true
+		end
+
+		CurrentKey[Action.Id] = Key
+
+		if Migrated and Action.Id == "Reopen" and Key then
+			Store.Set(SaveKey("Reopen", "Key"), Key.Name)
+			Store.Delete("ReopenKey")
+		end
+	end
+
+	-- Gamepad binds
+	for _, Action in ipairs(Actions) do
+		local Button = nil
+
+		if Action.PadDefault then
+			local Saved = Store and Store.Get(SaveKey(Action.Id, "Pad"), nil)
+
+			Button = Decode(Saved)
+
+			if Button == nil then
+				Button = Action.PadDefault
+			end
+
+			if Check(Action, Button) ~= "Pad" or Taken[Button] then
+				Button = Action.PadDefault
+			end
+
+			if Taken[Button] then
+				Button = nil
+			end
+
+			if Button then
+				Taken[Button] = true
+			end
+		end
+
+		CurrentPad[Action.Id] = Button
+	end
+
+	return Keybinds
+end
+
+return Keybinds
