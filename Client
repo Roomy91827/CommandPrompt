@@ -302,6 +302,39 @@ local CommandPromptGUI = script.Parent
 	RunService.RenderStepped:Wait()
 	RunService.RenderStepped:Wait()
 
+	-- Startup progress pane (Modules.Progress), shared with the Loader: it keeps counting from wherever the Loader got to.
+	-- Globals like SendOutput, because this script is near the local variable limit. A problem with the pane never stops the startup.
+	ProgressNext = function() end
+	ProgressSet = function() end
+	ProgressFinish = function() end
+
+	do
+		local ProgressSuccess, ProgressModule = pcall(function()
+			return require(CommandPromptGUI:WaitForChild("Modules"):WaitForChild("Progress", 10))
+		end)
+
+		if ProgressSuccess and type(ProgressModule) == "table" then
+			pcall(function()
+				ProgressModule.Attach(CommandPromptGUI)
+				ProgressModule.Begin("Starting CommandPrompt", ProgressModule.ClientSteps)
+			end)
+
+			ProgressNext = function(Status, Operation)
+				pcall(ProgressModule.Next, Status, Operation)
+			end
+
+			ProgressSet = function(Status, Operation, Part)
+				pcall(ProgressModule.Set, Status, Operation, Part)
+			end
+
+			ProgressFinish = function()
+				pcall(ProgressModule.Finish)
+			end
+		end
+	end
+
+	ProgressNext("Detecting environment")
+
 	TweenGUIOpen()
 
 	local Players = game:GetService("Players")
@@ -342,6 +375,7 @@ local CommandPromptGUI = script.Parent
 	if ExecutionType == "Executor" then
 
 		if CheckDuplication(CoreGui, CVersion) then
+			ProgressFinish()
 			return
 		end
 
@@ -371,6 +405,7 @@ local CommandPromptGUI = script.Parent
 		local PlayerGui = Player:WaitForChild("PlayerGui")
 
 		if CheckDuplication(PlayerGui, CVersion) then
+			ProgressFinish()
 			return
 		end
 
@@ -438,6 +473,7 @@ local CommandPromptGUI = script.Parent
 		local Player = Players.LocalPlayer
 		local PlayerGui = Player:WaitForChild("PlayerGui")
 		if CheckDuplication(PlayerGui, CVersion) then
+			ProgressFinish()
 			return
 		end
 
@@ -502,11 +538,6 @@ local CommandPromptGUI = script.Parent
 
 	end
 
-	SendOutput({
-		Type = "Success",
-		Text = "Environment detected: " .. ExecutionType .. " (" .. CExecutor .. ", " .. Platform .. "). Instance check passed."
-	})
-
 	-- Which Modules.* loaded, so the startup messages report what actually happened.
 	-- Global (like SettingsStore): this script is close to the local-variable limit.
 	ModuleStatus = {
@@ -518,6 +549,8 @@ local CommandPromptGUI = script.Parent
 	function RecordModule(Name)
 		table.insert(ModuleStatus.Loaded, Name)
 	end
+
+	ProgressNext("Loading Modules.Settings")
 
 	-- Settings store (Modules.Settings): every setting is one file in CommandPrompt/Settings.
 	-- Global, not a local, because this script is close to the local-variable limit.
@@ -552,6 +585,8 @@ local CommandPromptGUI = script.Parent
 	end
 
 	local Player = Players.LocalPlayer
+
+	ProgressNext("Loading Modules.Keybinds")
 
 	-- Keybinds (Modules.Keybinds): every rebindable key lives there, so two actions can never share one.
 	-- Global like SettingsStore: this script is close to the local-variable limit.
@@ -700,10 +735,7 @@ local CommandPromptGUI = script.Parent
 		"PlayStation 5",
 	}
 
-	SendOutput({
-		Type = "Success",
-		Text = "Linked all UI elements and fetched game info for " .. GameName .. " (PlaceId " .. placeId .. ")."
-	})
+	ProgressNext("Connecting window controls")
 
 	local function SaveScript()
 
@@ -1434,10 +1466,7 @@ local CommandPromptGUI = script.Parent
 
 	end
 
-	SendOutput({
-		Type = "Success",
-		Text = "UI ready: window controls, open/close keybinds and prompt input are connected."
-	})
+	ProgressNext("Loading commands")
 
 	-- Commands live in the Commands folder: one ModuleScript per command.
 	-- Each module returns function(Ctx) -> command definition (see Modules.CommandUtil for shared helpers).
@@ -1523,7 +1552,11 @@ local CommandPromptGUI = script.Parent
 
 		local LoadedCount = 0
 
-		for _, CommandModule in ipairs(CommandsFolder:GetChildren()) do
+		CommandTotal = #CommandsFolder:GetChildren()
+
+		for Index, CommandModule in ipairs(CommandsFolder:GetChildren()) do
+			ProgressSet("Loading commands", "Loading command " .. CommandModule.Name, (Index - 1) / math.max(1, CommandTotal))
+
 			if CommandModule:IsA("ModuleScript") then
 				local Success, Definition = pcall(function()
 					return require(CommandModule)(CommandContext)
@@ -1555,10 +1588,7 @@ local CommandPromptGUI = script.Parent
 		ModuleStatus.FailedCommands = FailedNames
 
 		if #FailedNames == 0 and LoadedCount > 0 then
-			SendOutput({
-				Type = "Success",
-				Text = "Loaded all " .. LoadedCount .. " command modules."
-			})
+			-- Every command loaded: nothing to say, the progress pane already showed it
 		else
 			SendOutput({
 				Type = "Error",
@@ -1568,6 +1598,8 @@ local CommandPromptGUI = script.Parent
 			})
 		end
 	end
+
+	ProgressNext("Loading Modules.Aliases")
 
 	-- Aliases: chaining with ; && || and aliases you define (Modules.Aliases).
 	-- Global like Autocomplete: the script is near the local limit.
@@ -1597,6 +1629,8 @@ local CommandPromptGUI = script.Parent
 			end
 		end
 	end
+
+	ProgressNext("Loading Modules.Autocomplete")
 
 	-- Autocomplete: tab to accept on keyboard, tappable suggestion chips on touch/gamepad
 	-- (Modules.Autocomplete). Global like ExecuteCommand: the script is near the local limit.
@@ -1633,6 +1667,8 @@ local CommandPromptGUI = script.Parent
 			end
 		end
 
+		ProgressNext("Loading Modules.Autoexec")
+
 		-- Autoexec: commands that turn themselves on at launch and on every spawn (Modules.Autoexec)
 		local AutoexecModule = ModulesFolder and ModulesFolder:FindFirstChild("Autoexec")
 
@@ -1660,6 +1696,8 @@ local CommandPromptGUI = script.Parent
 				})
 			end
 		end
+
+		ProgressNext("Loading Modules.SettingsUI")
 
 		-- Settings window behaviour (toggle colours + the Autocomplete On/Off setting)
 		local SettingsUIModule = ModulesFolder and ModulesFolder:FindFirstChild("SettingsUI")
@@ -1710,10 +1748,7 @@ local CommandPromptGUI = script.Parent
 		end
 
 		if #Missing == 0 then
-			SendOutput({
-				Type = "Success",
-				Text = "Helper modules loaded: " .. table.concat(Helpers, ", ") .. "."
-			})
+			-- Every helper module loaded: nothing to say
 		else
 			SendOutput({
 				Type = "Error",
@@ -2517,6 +2552,8 @@ local CommandPromptGUI = script.Parent
 
 	end
 
+	ProgressNext("Loading Modules.WindowManager")
+
 	-- Window dragging + resizing live in Modules.WindowManager
 	do
 		local WindowSuccess, WindowResult = pcall(function()
@@ -2614,11 +2651,8 @@ local CommandPromptGUI = script.Parent
 		end
 
 		if #Problems == 0 then
-			SendOutput({
-				Type = "Success",
-				Sound = "StartupSound",
-				Text = "Startup complete: " .. Summary
-			})
+			-- A clean startup is silent in the feed, it only plays the startup sound
+			SoundPlayer.Play("StartupSound")
 		else
 			SendOutput({
 				Type = "Error",
@@ -2629,6 +2663,7 @@ local CommandPromptGUI = script.Parent
 	end
 
 	SoundPlayer.Ready = true
+	ProgressFinish()
 
 	SendOutput({Text = "CommandPrompt Version: "..CVersion})
 	SendOutput({Text = "GameName: "..GameName})
