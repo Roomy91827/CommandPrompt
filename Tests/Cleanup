@@ -1,0 +1,167 @@
+-- Tests.Cleanup
+-- What happens when things stop: character death, overrides, and Disconnect on idle commands.
+
+return function(Ctx, T, E)
+	local Data = Ctx.CommandData
+	local Player = Ctx.Player
+	local Lighting = Ctx.Lighting
+
+	local function Values(Name)
+		return Data[Name].Data.StoredValues
+	end
+
+	local function EnableAll(Lines)
+		for _, Line in ipairs(Lines) do
+			local Out = E.Run(Line)
+			T.eq(Out.Last.Kind, "Success", string.format("%s -> %q", Line, Out.Last.Text))
+		end
+	end
+
+	local function StillActive(Names)
+		local Active = {}
+
+		for _, Name in ipairs(Names) do
+			if Values(Name).Active then
+				table.insert(Active, Name)
+			end
+		end
+
+		return table.concat(Active, ", ")
+	end
+
+	local function RespawnAndCheck(Names)
+		for _, Name in ipairs(Names) do
+			T.ok(Data[Name].CleanupOnDeath, Name .. " should have CleanupOnDeath set")
+		end
+
+		T.ok(E.Kill(), "a new character spawned")
+		T.eq(StillActive(Names), "", "commands still active after death")
+		E.Refresh()
+	end
+
+	T.suite("Cleanup", function()
+
+		T.test("death switches off movement and body commands", function()
+			local Names = { "Fly", "SetWalkspeed", "SetJumppower", "SetHipheight", "PartJump", "PartWalk", "AntiVoid", "AvoidCharacters" }
+
+			EnableAll({
+				"fly 50 true", "speed 50 true", "jumppower 80 true", "hipheight 5 true", "partjump true",
+				"partwalk true false", "novoid true", "avoid 20 true",
+			})
+
+			RespawnAndCheck(Names)
+			T.eq(E.Humanoid().WalkSpeed, E.Base().Walk, "the new body has normal walk speed")
+			T.no(workspace:FindFirstChild("AntiVoid"), "AntiVoid part removed")
+			T.no(workspace:FindFirstChild("WalkPart"), "PartWalk part removed")
+		end)
+
+		T.test("death switches off Orbit", function()
+			local Target = E.Dummy("Target")
+
+			T.eq(Data.Orbit.Callback({ 10, Target, 2, true }).Result, "Success", "orbit starts")
+			RespawnAndCheck({ "Orbit" })
+		end)
+
+		T.test("death switches off Follow", function()
+			local Target = E.Dummy("Target", Vector3.new(0, 0, 40))
+
+			T.eq(Data.Follow.Callback({ Target, true, false }).Result, "Success", "follow starts")
+			RespawnAndCheck({ "Follow" })
+		end)
+
+		T.test("death switches off Hide and puts the lighting back", function()
+			EnableAll({ "hide true" })
+			RespawnAndCheck({ "Hide" })
+			E.Frames(2)
+			T.no(workspace:FindFirstChild("HideSpot"), "the hide room is removed")
+			T.near(Lighting.ClockTime, E.Base().Light.ClockTime, 0.01, "lighting is restored")
+		end)
+
+		T.test("enabling Hide twice does not leave the first connection running", function()
+			EnableAll({ "hide true" })
+
+			local First = Values("Hide").Connection
+			T.ok(First and First.Connected, "the first connection is live")
+
+			EnableAll({ "hide true" })
+			T.no(First.Connected, "the first connection was disconnected when Hide was enabled again")
+			T.ok(Values("Hide").Connection.Connected, "the new connection is live")
+
+			EnableAll({ "hide false" })
+			T.no(Values("Hide").Connection, "no connection is left after switching off")
+			T.no(workspace:FindFirstChild("HideSpot"), "the hide room is removed")
+		end)
+
+		T.test("commands without CleanupOnDeath keep running after a respawn", function()
+			local Names = { "FieldOfView", "Gravity", "Fullbright", "Zoom", "TimeOfDay", "NoFog" }
+
+			EnableAll({ "fov 90 true", "gravity 50 true", "fullbright true", "zoom 50 true", "time 5 true", "nofog true" })
+
+			for _, Name in ipairs(Names) do
+				T.no(Data[Name].CleanupOnDeath, Name .. " is expected to survive death")
+			end
+
+			T.ok(E.Kill(), "a new character spawned")
+
+			for _, Name in ipairs(Names) do
+				T.ok(Values(Name).Active, Name .. " should still be active")
+			end
+
+			E.Frames(3)
+			T.eq(workspace.Gravity, 50, "gravity is still locked")
+			E.Refresh()
+		end)
+
+		T.test("Disconnect is safe on commands that are not running (the death handler calls it on all of them)", function()
+			local Failed = {}
+
+			for Name, Def in pairs(Data) do
+				if Def.CleanupOnDeath and Name ~= "RunTests" then
+					local Success, Err = pcall(Def.Data.Disconnect, Def.Data.StoredValues)
+
+					if not Success then
+						table.insert(Failed, Name .. ": " .. tostring(Err))
+					end
+				end
+			end
+
+			table.sort(Failed)
+			T.eq(#Failed, 0, "Disconnect threw on an idle command:\n  " .. table.concat(Failed, "\n  "))
+		end)
+
+		T.test("enabling a command disables the ones it overrides and restores their state", function()
+			E.Run("speed 50 true")
+
+			local Out = E.Run("freecam 40 true")
+			T.has(Out.All, "SetWalkspeed was disabled because Freecam overrides it.")
+			T.no(Values("SetWalkspeed").Active, "SetWalkspeed is off")
+
+			E.Frames(3)
+			E.Run("freecam 40 false")
+			E.Frames(3)
+			T.eq(E.Humanoid().WalkSpeed, E.Base().Walk, "walk speed is back to normal")
+		end)
+
+		T.test("overrides work in both directions", function()
+			E.Run("freecam 40 true")
+			T.has(E.Run("fly 50 true").All, "Freecam was disabled because Fly overrides it.", "Fly listed Freecam")
+
+			T.has(E.Run("hide true").All, "Fly was disabled because Hide overrides it.", "Hide listed Fly")
+			T.no(Values("Fly").Active, "Fly is off")
+			E.Run("hide false")
+		end)
+
+		T.test("a command that is switched off by an override can be switched on again", function()
+			E.Run("speed 50 true")
+			E.Run("freecam 40 true")
+			E.Run("freecam 40 false")
+			E.Frames(2)
+			T.eq(E.Run("speed 60 true").Last.Kind, "Success", "re-enable")
+			E.Frames(3)
+			T.eq(E.Humanoid().WalkSpeed, 60, "the new value applies")
+			E.Run("speed 60 false")
+			E.Frames(2)
+			T.eq(E.Humanoid().WalkSpeed, E.Base().Walk, "normal walk speed after disabling")
+		end)
+	end)
+end

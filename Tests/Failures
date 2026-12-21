@@ -1,0 +1,175 @@
+-- Tests.Failures
+-- Failure conditions. Part 1 checks how the pipeline handles what a command returns or throws, using throwaway commands.
+-- Part 2 loads fresh copies of the character commands with a stand-in local player that has no character
+-- (or a character with no body), and checks each one fails cleanly instead of throwing or leaving itself on.
+
+return function(Ctx, T, E)
+	local Data = Ctx.CommandData
+	local Player = Ctx.Player
+
+	local function Expect(Out, Kind, Text, Note)
+		T.eq(Out.Last.Kind, Kind, string.format("%s (%q)", Note, Out.Last.Text))
+		T.has(Out.Last.Text, Text, Note)
+	end
+
+	local function Probe(Name, Callback)
+		Data[Name] = {
+			Alias = { string.lower(Name) },
+			CleanupOnDeath = false,
+			Args = {},
+			Description = "test probe",
+			Data = { StoredValues = {}, Connect = function() end, Disconnect = function() end },
+			Callback = Callback,
+		}
+
+		E.OnReset(function()
+			Data[Name] = nil
+		end)
+	end
+
+	-- Fresh copy of a command module wired to a different local player
+	local function Isolate(Name, MockPlayer)
+		local Module = Ctx.CommandPromptGUI:WaitForChild("Commands"):FindFirstChild(Name)
+		local IsolatedCtx = setmetatable({ Player = MockPlayer }, { __index = Ctx })
+
+		IsolatedCtx.CommandData = setmetatable({}, { __index = Data })
+		IsolatedCtx.Util = require(Ctx.Modules.CommandUtil)(IsolatedCtx)
+
+		local Definition = require(Module)(IsolatedCtx)
+		IsolatedCtx.CommandData[Name] = Definition
+
+		return Definition
+	end
+
+	T.suite("Failures: pipeline", function()
+
+		T.test("a callback that returns nothing is reported", function()
+			Probe("ZzNothing", function() end)
+			local Out = E.Run("zznothing")
+			T.has(Out.All, "ZzNothing has no return.")
+
+			local AsError = false
+
+			for _, Message in ipairs(Out) do
+				if Message.Kind == "Error" and string.find(Message.Text, "has no return", 1, true) then
+					AsError = true
+				end
+			end
+
+			T.ok(AsError, "printed as an error")
+		end)
+
+		T.test("a callback that throws is reported with its message", function()
+			Probe("ZzThrow", function() error("boom") end)
+			local Out = E.Run("zzthrow")
+			T.has(Out.All, "[ZzThrow] Execution error:")
+			T.has(Out.All, "boom")
+			T.has(Out.All, "tell the developer")
+		end)
+
+		T.test("a Failed result prints its message as an error", function()
+			Probe("ZzFail", function() return { Result = "Failed", Message = "nope" } end)
+			Expect(E.Run("zzfail"), "Error", "nope", "failed result")
+		end)
+
+		T.test("a Success result prints its message, and one without a message prints nothing", function()
+			Probe("ZzOk", function() return { Result = "Success", Message = "fine" } end)
+			Probe("ZzQuiet", function() return { Result = "Success" } end)
+			Expect(E.Run("zzok"), "Success", "fine", "with message")
+			T.eq(#E.Run("zzquiet"), 0, "without message")
+		end)
+
+		T.test("a command that fails to enable does not stay active", function()
+			local Mock = { Name = "NoCharacter" }
+			local Definition = Isolate("SetWalkspeed", Mock)
+			local Result = Definition.Callback({ 50, true })
+
+			T.eq(Result.Result, "Failed", "enable without a character")
+			T.no(Definition.Data.StoredValues.Active, "left itself on")
+			T.no(Definition.Data.StoredValues.Connection, "left a connection behind")
+		end)
+	end)
+
+	-- Command, arguments to enable it, and whether it also needs a humanoid / root (fails again for a bodiless character)
+	local CharacterCommands = {
+		{ "Teleport", function(Other) return { Other } end, true },
+		{ "PartJump", function() return { true } end, true },
+		{ "AntiVoid", function() return { true } end, true },
+		{ "Fly", function() return { 50, true } end, true },
+		{ "Orbit", function(Other) return { 10, Other, 1, true } end, true },
+		{ "Follow", function(Other) return { Other, true, false } end, true },
+		{ "Freecam", function() return { 50, true } end, true },
+		{ "PartWalk", function() return { true, false } end, true },
+		{ "SetHipheight", function() return { 5, true } end, true },
+		{ "SetJumppower", function() return { 50, true } end, true },
+		{ "SetWalkspeed", function() return { 50, true } end, true },
+		{ "AvoidCharacters", function() return { 20, true } end, true },
+		{ "Hide", function() return { true } end, true },
+		{ "Sit", function() return {} end, true },
+		{ "Reset", function() return {} end, true },
+		{ "Position", function() return {} end, true },
+		{ "SetWaypoint", function() return { "x" } end, true },
+		{ "GotoWaypoint", function() return { "x" } end, true },
+		{ "Noclip", function() return { true } end, false },
+	}
+
+	local Words = { "haracter", "umanoid", "initialize" }
+
+	local function CheckAll(MockFactory, OnlyBodyCommands)
+		local Problems = {}
+		local Other = E.Dummy("Other")
+
+		for _, Entry in ipairs(CharacterCommands) do
+			local Name, Build, NeedsBody = Entry[1], Entry[2], Entry[3]
+
+			if OnlyBodyCommands and not NeedsBody then
+				continue
+			end
+
+			local Definition = Isolate(Name, MockFactory())
+			local Success, Result = pcall(Definition.Callback, Build(Other))
+
+			if not Success then
+				table.insert(Problems, Name .. " threw: " .. tostring(Result))
+			elseif type(Result) ~= "table" or Result.Result ~= "Failed" then
+				table.insert(Problems, Name .. " did not fail (returned " .. tostring(type(Result) == "table" and Result.Message or Result) .. ")")
+			else
+				local Matched = false
+
+				for _, Word in ipairs(Words) do
+					if string.find(tostring(Result.Message), Word, 1, true) then
+						Matched = true
+					end
+				end
+
+				if not Matched then
+					table.insert(Problems, Name .. " gave an unhelpful message: " .. tostring(Result.Message))
+				end
+
+				if Definition.Data.StoredValues.Active then
+					table.insert(Problems, Name .. " left itself active after failing")
+				end
+			end
+		end
+
+		table.sort(Problems)
+		T.eq(#Problems, 0, "\n  " .. table.concat(Problems, "\n  "))
+	end
+
+	T.suite("Failures: missing character", function()
+		T.cover("Teleport", "Orbit", "Follow")
+
+		T.test("with no character, character commands fail with a message instead of throwing", function()
+			CheckAll(function()
+				return { Name = "NoCharacter", DisplayName = "NoCharacter" }
+			end, false)
+		end)
+
+		T.test("with a character that has no humanoid or root, body commands fail with a message", function()
+			CheckAll(function()
+				local Empty = E.Track(Instance.new("Model"))
+				return { Name = "Bodiless", DisplayName = "Bodiless", Character = Empty }
+			end, true)
+		end)
+	end)
+end

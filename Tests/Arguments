@@ -1,0 +1,162 @@
+-- Tests.Arguments
+-- Argument parsing and the four argument types (String, Number, Boolean, Player), through the real pipeline.
+-- fov (Value: Number, Toggle: Boolean), teleport (OtherPlayer: Player) and info (Command: String) are the vehicles.
+
+return function(Ctx, T, E)
+	local Player = Ctx.Player
+
+	local function Expect(Out, Kind, Text, Note)
+		T.eq(Out.Last.Kind, Kind, string.format("%s (%q)", Note, Out.Last.Text))
+		T.has(Out.Last.Text, Text, Note)
+	end
+
+	T.suite("Arguments", function()
+
+		-- Number ----------------------------------------------------------------------------------
+		T.test("Number: integers, decimals, exponents and hex are accepted", function()
+			for _, Case in ipairs({ { "90", "90" }, { "90.5", "90.5" }, { "1e2", "100" }, { "0x50", "80" } }) do
+				Expect(E.Run("fov " .. Case[1] .. " true"), "Success", "Field of view set to " .. Case[2], Case[1])
+				E.Run("fov " .. Case[1] .. " false")
+			end
+		end)
+
+		T.test("Number: anything else is rejected with a clear message", function()
+			for _, Bad in ipairs({ "abc", "12abc", "--5", "1,5" }) do
+				Expect(E.Run("fov " .. Bad .. " true"), "Error", "Value: Expected a number.", Bad)
+			end
+		end)
+
+		T.test("Number: a valid number outside the command's range is still reported by the command", function()
+			Expect(E.Run("fov 500 true"), "Error", "must be between 1 and 120", "too large")
+			Expect(E.Run("gravity -5 true"), "Error", "must be between 0 and 1000", "negative")
+		end)
+
+		-- Boolean ---------------------------------------------------------------------------------
+		T.test("Boolean: true and false are accepted in any case", function()
+			Expect(E.Run("fullbright TRUE"), "Success", "Fullbright enabled", "TRUE")
+			Expect(E.Run("fullbright False"), "Success", "Fullbright disabled", "False")
+		end)
+
+		T.test("Boolean: yes, no, 1, 0 and on are rejected", function()
+			for _, Bad in ipairs({ "yes", "no", "1", "0", "on", "off" }) do
+				Expect(E.Run("fullbright " .. Bad), "Error", "Toggle: Expected true or false.", Bad)
+			end
+		end)
+
+		-- String ----------------------------------------------------------------------------------
+		T.test("String: the value is passed through untouched", function()
+			local Out = E.Run("info teleport")
+			T.has(Out.All, "Command: Teleport", "resolved by name")
+			T.has(E.Run("info TP").All, "Command: Teleport", "resolved by alias, any case")
+		end)
+
+		-- Player ----------------------------------------------------------------------------------
+		T.test("Player: exact name, any case, and a unique prefix all resolve to the player", function()
+			local Name = Player.Name
+			local Tries = { Name, string.lower(Name), string.upper(Name), string.sub(Name, 1, math.max(2, math.floor(#Name / 2))) }
+
+			for _, Try in ipairs(Tries) do
+				-- Resolving to yourself is rejected by the command itself, which proves the name was understood
+				Expect(E.Run("teleport " .. Try), "Error", "teleporting to yourself", Try)
+			end
+		end)
+
+		T.test("Player: the display name resolves too", function()
+			if Player.DisplayName == "" then
+				return
+			end
+
+			Expect(E.Run("teleport " .. Player.DisplayName), "Error", "teleporting to yourself", Player.DisplayName)
+		end)
+
+		T.test("Player: unknown names, ? and # explain what went wrong", function()
+			Expect(E.Run("teleport nobody_called_this"), "Error", "OtherPlayer: Player 'nobody_called_this' not found.", "unknown name")
+			Expect(E.Run("teleport ?"), "Error", "OtherPlayer: No other players are available.", "random other player")
+			Expect(E.Run("teleport #"), "Error", "OtherPlayer: No other available players found.", "nearest player")
+		end)
+
+		-- Argument count --------------------------------------------------------------------------
+		T.test("too few arguments lists what the command expects", function()
+			local Out = E.Run("fov")
+			Expect(Out, "Error", "", "no arguments")
+			T.has(Out.All, "Expected 2 argument(s), got 0.")
+			T.has(Out.All, "Value - Type: Number")
+			T.has(Out.All, "Toggle - Type: Boolean")
+			T.has(E.Run("fov 90").All, "Expected 2 argument(s), got 1.", "one argument")
+		end)
+
+		T.test("too many arguments are rejected", function()
+			T.has(E.Run("fov 90 true extra").All, "Expected 2 argument(s), got 3.", "one too many")
+			T.has(E.Run("help extra").All, "Expected 0 argument(s), got 1.", "arguments for a command with none")
+		end)
+
+		-- Named arguments -------------------------------------------------------------------------
+		T.test("named arguments work in any order and can be mixed with positional ones", function()
+			for _, Line in ipairs({ "fov Value=90 Toggle=true", "fov Toggle=true Value=90", "fov Value=90 true", "fov 90 Toggle=true" }) do
+				Expect(E.Run(Line), "Success", "Field of view set to 90", Line)
+				E.Run("fov 90 false")
+			end
+		end)
+
+		T.test("named arguments are validated: unknown, duplicate, wrong type", function()
+			Expect(E.Run("fov Foo=1 true"), "Error", "Unknown argument: Foo", "unknown name")
+			Expect(E.Run("fov Value=1 Value=2"), "Error", "Duplicate argument: Value", "duplicate")
+			Expect(E.Run("fov Value=abc Toggle=true"), "Error", "Value: Expected a number.", "wrong type")
+			Expect(E.Run("teleport OtherPlayer=" .. Player.Name), "Error", "teleporting to yourself", "named player")
+		end)
+
+		-- Command lookup ----------------------------------------------------------------------------
+		T.test("commands are found by name or alias, in any case", function()
+			for _, Line in ipairs({ "credits", "CREDITS", "Creds", "dev" }) do
+				T.eq(E.Run(Line).Last.Text, "--CommandPrompt", Line)
+			end
+		end)
+
+		T.test("extra spaces around and between arguments are ignored", function()
+			Expect(E.Run("   fov    90     true   "), "Success", "Field of view set to 90", "padded line")
+		end)
+
+		T.test("unknown commands are reported by name", function()
+			Expect(E.Run("definitelynotacommand 1 2"), "Error", "Unknown command: definitelynotacommand", "unknown")
+		end)
+
+		T.test("empty and whitespace-only lines print nothing", function()
+			T.eq(#E.Run(""), 0, "empty line")
+			T.eq(#E.Run("     "), 0, "spaces")
+		end)
+
+		-- Resolved values reach the callback with the right Lua types ---------------------------------
+		T.test("callbacks receive resolved values: number, boolean, string, Player", function()
+			local Received
+
+			Ctx.CommandData.ZzProbe = {
+				Alias = { "zzprobe" },
+				CleanupOnDeath = false,
+				Args = {
+					{ Name = "Count", Type = "Number" },
+					{ Name = "Flag", Type = "Boolean" },
+					{ Name = "Word", Type = "String" },
+					{ Name = "Target", Type = "Player" },
+				},
+				Description = "test probe",
+				Data = { StoredValues = {}, Connect = function() end, Disconnect = function() end },
+				Callback = function(Args)
+					Received = Args
+					return { Result = "Success", Message = "probed" }
+				end,
+			}
+
+			E.OnReset(function()
+				Ctx.CommandData.ZzProbe = nil
+			end)
+
+			Expect(E.Run("zzprobe 7 false hello " .. Player.Name), "Success", "probed", "probe call")
+			T.eq(type(Received[1]), "number", "Number")
+			T.eq(Received[1], 7, "Number value")
+			T.eq(Received[2], false, "Boolean")
+			T.eq(type(Received[3]), "string", "String")
+			T.eq(Received[3], "hello", "String value")
+			T.eq(Received[4], Player, "Player is the Player instance")
+		end)
+	end)
+end

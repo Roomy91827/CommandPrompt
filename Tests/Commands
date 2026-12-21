@@ -1,0 +1,795 @@
+-- Tests.Commands
+-- Behaviour of every command. Toggle commands share one lifecycle test driven by the Lifecycle table below
+-- (disable while off, enable, enable again, disable, disable again, plus the command's own checks).
+-- Everything else has its own test further down. Commands that need another player use E.Dummy.
+
+return function(Ctx, T, E)
+	local Data = Ctx.CommandData
+	local Player = Ctx.Player
+	local Lighting = Ctx.Lighting
+	local StarterGui = game:GetService("StarterGui")
+	local Store = require(Ctx.Modules.WaypointStore)
+
+	local function Values(Name)
+		return Data[Name].Data.StoredValues
+	end
+
+	local function Expect(Out, Kind, Text, Note)
+		T.eq(Out.Last.Kind, Kind, string.format("%s (%q)", Note, Out.Last.Text))
+		T.has(Out.Last.Text, Text, Note)
+	end
+
+	local function CountIn(Out, Part)
+		local Count = 0
+
+		for _, Message in ipairs(Out) do
+			if string.find(Message.Text, Part, 1, true) then
+				Count += 1
+			end
+		end
+
+		return Count
+	end
+
+	local function Distance(A, B)
+		return (A - B).Magnitude
+	end
+
+	local function FeedMessages()
+		local Count = 0
+
+		for _, Child in ipairs(Ctx.FeedScrollingFrame:GetChildren()) do
+			if string.match(Child.Name, "^Message%d+$") then
+				Count += 1
+			end
+		end
+
+		return Count
+	end
+
+	-- Toggle commands -----------------------------------------------------------------------------------
+	local ChatBefore, XRayPart
+
+	local Lifecycle = {
+		{ Name = "AirJump", On = "airjump true", Off = "airjump false", OnText = "AirJump enabled", OffText = "AirJump disabled",
+			WhileOn = function() T.ok(Values("AirJump").Connection, "JumpRequest connection is stored") end,
+			AfterOff = function() T.no(Values("AirJump").Connection, "connection is removed") end },
+
+		{ Name = "AntiVoid", On = "novoid true", Off = "novoid false", OnText = "AntiVoid enabled", OffText = "AntiVoid disabled",
+			WhileOn = function()
+				local Part = workspace:FindFirstChild("AntiVoid")
+				T.ok(Part, "the AntiVoid part exists")
+				T.ok(Part.Position.Y > workspace.FallenPartsDestroyHeight, "the part sits above the destroy height")
+			end,
+			AfterOff = function() T.no(workspace:FindFirstChild("AntiVoid"), "the part is removed") end },
+
+		{ Name = "AvoidCharacters", On = "avoid 20 true", Off = "avoid 20 false", OnText = "AvoidCharacters enabled", OffText = "AvoidCharacters disabled",
+			WhileOn = function() T.eq(Values("AvoidCharacters").Distance, 20, "distance is stored") end,
+			Extra = function()
+				Expect(E.Run("avoid 0 true"), "Error", "Distance must be greater than zero", "zero distance")
+				Expect(E.Run("avoid -3 true"), "Error", "Distance must be greater than zero", "negative distance")
+			end },
+
+		{ Name = "ESP", On = "esp true", Off = "esp false", OnText = "ESP enabled", OffText = "ESP disabled",
+			WhileOn = function() T.eq(Values("ESP").Enabled, true, "ESP is tracking players") end,
+			AfterOff = function() T.no(Values("ESP").Enabled, "ESP stopped tracking") end },
+
+		{ Name = "FieldOfView", On = "fov 90 true", Off = "fov 90 false", OnText = "Field of view set to 90", OffText = "Field of view restored",
+			WhileOn = function()
+				E.Frames(3)
+				T.near(workspace.CurrentCamera.FieldOfView, 90, 0.01, "camera FOV is locked")
+			end,
+			AfterOff = function()
+				E.Frames(2)
+				T.near(workspace.CurrentCamera.FieldOfView, E.Base().FOV, 0.01, "camera FOV is restored")
+			end,
+			Extra = function()
+				for _, Bad in ipairs({ "0", "121", "-5" }) do
+					Expect(E.Run("fov " .. Bad .. " true"), "Error", "must be between 1 and 120", "fov " .. Bad)
+				end
+
+				E.Run("fov 90 true")
+				E.Run("fov 100 true")
+				E.Frames(3)
+				T.near(workspace.CurrentCamera.FieldOfView, 100, 0.01, "the latest value wins")
+				E.Run("fov 100 false")
+				E.Frames(2)
+				T.near(workspace.CurrentCamera.FieldOfView, E.Base().FOV, 0.01, "the original FOV comes back, not the first locked value")
+			end },
+
+		{ Name = "Gravity", On = "gravity 50 true", Off = "gravity 50 false", OnText = "Gravity set to 50", OffText = "Gravity restored",
+			WhileOn = function()
+				E.Frames(2)
+				T.eq(workspace.Gravity, 50, "gravity is locked")
+			end,
+			AfterOff = function() T.eq(workspace.Gravity, E.Base().Gravity, "gravity is restored") end,
+			Extra = function()
+				for _, Bad in ipairs({ "-1", "1001" }) do
+					Expect(E.Run("gravity " .. Bad .. " true"), "Error", "must be between 0 and 1000", "gravity " .. Bad)
+				end
+			end },
+
+		{ Name = "Zoom", On = "zoom 50 true", Off = "zoom 50 false", OnText = "Max camera zoom set to 50", OffText = "Camera zoom restored",
+			WhileOn = function() T.eq(Player.CameraMaxZoomDistance, 50, "max zoom is locked") end,
+			AfterOff = function() T.eq(Player.CameraMaxZoomDistance, E.Base().Zoom, "max zoom is restored") end,
+			Extra = function()
+				for _, Bad in ipairs({ "0", "100001" }) do
+					Expect(E.Run("zoom " .. Bad .. " true"), "Error", "must be between 1 and 100000", "zoom " .. Bad)
+				end
+			end },
+
+		{ Name = "TimeOfDay", On = "time 5 true", Off = "time 5 false", OnText = "Time of day locked to 5:00", OffText = "Time of day restored",
+			WhileOn = function()
+				E.Frames(2)
+				T.near(Lighting.ClockTime, 5, 0.01, "clock time is locked")
+			end,
+			AfterOff = function() T.near(Lighting.ClockTime, E.Base().Light.ClockTime, 0.01, "clock time is restored") end,
+			Extra = function()
+				for _, Bad in ipairs({ "25", "-1" }) do
+					Expect(E.Run("time " .. Bad .. " true"), "Error", "Hour must be between 0 and 24", "time " .. Bad)
+				end
+			end },
+
+		{ Name = "NoFog", On = "nofog true", Off = "nofog false", OnText = "Fog removed", OffText = "Fog restored",
+			WhileOn = function()
+				E.Frames(2)
+				T.ok(Lighting.FogEnd >= 1000000, "fog is pushed out of view")
+			end,
+			AfterOff = function() T.near(Lighting.FogEnd, E.Base().Light.FogEnd, 0.5, "fog distance is restored") end },
+
+		{ Name = "Fly", On = "fly 50 true", Off = "fly 50 false", OnText = "Fly enabled at speed 50", OffText = "Fly disabled",
+			WhileOn = function()
+				E.Frames(2)
+				T.ok(E.Humanoid().PlatformStand, "humanoid is platform-standing")
+				T.ok(E.Root().Anchored, "root is anchored while flying")
+			end,
+			AfterOff = function()
+				T.no(E.Humanoid().PlatformStand, "platform stand is released")
+				T.no(E.Root().Anchored, "root is released")
+			end },
+
+		{ Name = "Freecam", On = "freecam 50 true", Off = "freecam 50 false", OnText = "Freecam enabled at speed 50", OffText = "Freecam disabled",
+			WhileOn = function()
+				E.Frames(2)
+				T.eq(workspace.CurrentCamera.CameraType, Enum.CameraType.Scriptable, "camera is scriptable")
+				T.eq(E.Humanoid().WalkSpeed, 0, "the body is frozen")
+			end,
+			AfterOff = function()
+				T.no(workspace.CurrentCamera.CameraType == Enum.CameraType.Scriptable, "camera control is handed back")
+				T.eq(E.Humanoid().WalkSpeed, E.Base().Walk, "walk speed is restored")
+			end },
+
+		{ Name = "Fullbright", On = "fullbright true", Off = "fullbright false", OnText = "Fullbright enabled", OffText = "Fullbright disabled",
+			WhileOn = function()
+				E.Frames(3)
+				T.eq(Lighting.Brightness, 3, "brightness is raised")
+			end,
+			AfterOff = function() T.near(Lighting.Brightness, E.Base().Light.Brightness, 0.001, "brightness is restored") end },
+
+		{ Name = "Hide", On = "hide true", Off = "hide false", OnText = "HideSpot enabled", OffText = "HideSpot disabled",
+			WhileOn = function()
+				E.Frames(2)
+				T.ok(workspace:FindFirstChild("HideSpot"), "the hide room exists")
+				T.ok(Distance(E.Root().Position, E.Base().CFrame.Position) > 1000, "the player is far from the start")
+				T.near(Lighting.ClockTime, 0, 0.01, "the room is dark")
+			end,
+			AfterOff = function()
+				T.no(workspace:FindFirstChild("HideSpot"), "the hide room is removed")
+				local Away = Distance(E.Root().Position, E.Base().CFrame.Position)
+				T.ok(Away < 10, string.format("the player is back at the start (is %.0f studs away)", Away))
+				T.near(Lighting.ClockTime, E.Base().Light.ClockTime, 0.01, "lighting is restored")
+			end },
+
+		{ Name = "HideUI", On = "hideui true", Off = "hideui false", OnText = "UI hidden", OffText = "UI restored", Reject = "already active",
+			Before = function() ChatBefore = StarterGui:GetCoreGuiEnabled(Enum.CoreGuiType.Chat) end,
+			WhileOn = function()
+				T.eq(StarterGui:GetCoreGuiEnabled(Enum.CoreGuiType.Chat), false, "Roblox UI is hidden")
+				T.ok(Ctx.CommandPromptGUI.Enabled, "CommandPrompt itself stays visible")
+			end,
+			AfterOff = function() T.eq(StarterGui:GetCoreGuiEnabled(Enum.CoreGuiType.Chat), ChatBefore, "Roblox UI is back as it was") end },
+
+		{ Name = "Noclip", On = "noclip true", Off = "noclip false", OnText = "Noclip enabled", OffText = "Noclip disabled",
+			WhileOn = function() T.ok(E.Root():GetAttribute("DefaultCanCollide") ~= nil, "original collision is remembered") end,
+			AfterOff = function()
+				for _, Item in ipairs(E.Character():GetDescendants()) do
+					T.eq(Item:GetAttribute("DefaultCanCollide"), nil, Item.Name .. " attribute is cleaned up")
+				end
+			end },
+
+		{ Name = "PartJump", On = "partjump true", Off = "partjump false", OnText = "PartJump enabled", OffText = "PartJump disabled",
+			WhileOn = function()
+				E.Humanoid().Jump = true
+				T.ok(E.Until(function() return workspace:FindFirstChild("JumpPlatform") end, 1), "a platform appears when jumping")
+				E.Humanoid().Jump = false
+			end },
+
+		{ Name = "PartWalk", On = "partwalk true false", Off = "partwalk false false", OnText = "PartWalk enabled", OffText = "PartWalk disabled",
+			WhileOn = function() T.ok(E.Until(function() return workspace:FindFirstChild("WalkPart") end, 1), "the walk platform exists") end,
+			AfterOff = function() T.no(workspace:FindFirstChild("WalkPart"), "the walk platform is removed") end },
+
+		{ Name = "RightClickTP", On = "rctp true", Off = "rctp false", OnText = "RightClickTP enabled", OffText = "RightClickTP disabled",
+			WhileOn = function()
+				local Stored = Values("RightClickTP")
+				T.ok(Stored.InputConnection or Stored.ButtonConnection, "an input connection is stored")
+			end,
+			AfterOff = function() T.no(Ctx.RCTPButton.Visible, "the mobile button is hidden") end },
+
+		{ Name = "SetHipheight", On = "hipheight 5 true", Off = "hipheight 5 false", OnText = "HipHeight set to 5", OffText = "SetHipheight disabled",
+			WhileOn = function()
+				E.Frames(3)
+				T.eq(E.Humanoid().HipHeight, 5, "hip height is locked")
+			end,
+			AfterOff = function() T.eq(E.Humanoid().HipHeight, E.Base().Hip, "hip height is restored") end },
+
+		{ Name = "SetJumppower", On = "jumppower 80 true", Off = "jumppower 80 false", OnText = "Jumppower set to 80", OffText = "SetJumppower disabled",
+			WhileOn = function()
+				E.Frames(3)
+				T.eq(E.Humanoid().JumpPower, 80, "jump power is locked")
+			end,
+			AfterOff = function() T.eq(E.Humanoid().JumpPower, E.Base().Jump, "jump power is restored") end },
+
+		{ Name = "SetWalkspeed", On = "speed 50 true", Off = "speed 50 false", OnText = "Walkspeed set to 50", OffText = "SetWalkspeed disabled",
+			WhileOn = function()
+				E.Frames(3)
+				T.eq(E.Humanoid().WalkSpeed, 50, "walk speed is locked")
+			end,
+			AfterOff = function() T.eq(E.Humanoid().WalkSpeed, E.Base().Walk, "walk speed is restored") end },
+
+		{ Name = "VFowardTeleport", On = "vft 10 true", Off = "vft 10 false", OnText = "VFowardTeleport enabled", OffText = "VFowardTeleport disabled",
+			WhileOn = function()
+				T.ok(Values("VFowardTeleport").Connection, "the V key listener is connected")
+				T.no(Ctx.VTeleportButton.Visible, "the touch button stays hidden on a keyboard")
+			end,
+			AfterOff = function() T.no(Ctx.VTeleportButton.Visible, "the touch button is hidden") end },
+
+		{ Name = "XRay", On = "xray true", Off = "xray false", OnText = "XRay enabled", OffText = "XRay disabled",
+			Before = function() XRayPart = E.Part("XRayTestPart", nil, 0) end,
+			WhileOn = function()
+				T.near(XRayPart.Transparency, 0.4, 0.01, "existing parts become transparent")
+				local Late = E.Part("XRayLatePart", nil, 0)
+				E.Frames(2)
+				T.near(Late.Transparency, 0.4, 0.01, "parts added later become transparent too")
+			end,
+			AfterOff = function() T.near(XRayPart.Transparency, 0, 0.01, "transparency is restored") end },
+	}
+
+	T.suite("Commands: toggles", function()
+		for _, Spec in ipairs(Lifecycle) do
+			T.cover(Spec.Name)
+
+			T.test(Spec.Name .. ": enable, enable again, disable, disable again", function()
+				if Spec.Before then
+					Spec.Before()
+				end
+
+				Expect(E.Run(Spec.Off), "Error", "isn't active", "disable while inactive")
+				Expect(E.Run(Spec.On), "Success", Spec.OnText, "enable")
+				T.ok(Values(Spec.Name).Active, "StoredValues.Active after enable")
+
+				if Spec.WhileOn then
+					Spec.WhileOn()
+				end
+
+				if Spec.Reject then
+					Expect(E.Run(Spec.On), "Error", Spec.Reject, "enable while already active")
+				else
+					Expect(E.Run(Spec.On), "Success", Spec.OnText, "enable while already active")
+
+					if Spec.WhileOn then
+						Spec.WhileOn()
+					end
+				end
+
+				Expect(E.Run(Spec.Off), "Success", Spec.OffText, "disable")
+				T.no(Values(Spec.Name).Active, "StoredValues.Active after disable")
+
+				if Spec.AfterOff then
+					Spec.AfterOff()
+				end
+
+				Expect(E.Run(Spec.Off), "Error", "isn't active", "disable a second time")
+
+				if Spec.Extra then
+					Spec.Extra()
+				end
+			end)
+		end
+
+		-- VirtualUser only works for executors, so AntiIdle is checked on whichever side of that line we are on
+		T.cover("AntiIdle")
+
+		T.test("AntiIdle: works where VirtualUser is allowed, fails cleanly where it is not", function()
+			Expect(E.Run("antiidle false"), "Error", "isn't active", "disable while inactive")
+
+			if pcall(function() Ctx.VirtualUser:CaptureController() end) then
+				Expect(E.Run("antiidle true"), "Success", "AntiIdle enabled", "enable")
+				T.ok(Values("AntiIdle").Connection, "the Idled connection is stored")
+
+				local First = Values("AntiIdle").Connection
+				Expect(E.Run("antiidle true"), "Success", "AntiIdle enabled", "enable again")
+				T.no(First.Connected, "the first connection was replaced, not leaked")
+
+				Expect(E.Run("antiidle false"), "Success", "AntiIdle disabled", "disable")
+				T.no(Values("AntiIdle").Connection, "the connection is removed")
+			else
+				Expect(E.Run("antiidle true"), "Error", "VirtualUser is restricted", "enable where VirtualUser is locked")
+				T.no(Values("AntiIdle").Active, "it did not mark itself active")
+				T.no(Values("AntiIdle").Connection, "it did not leave a connection behind")
+			end
+
+			T.no(Values("AntiIdle").Active, "off at the end")
+			Expect(E.Run("antiidle false"), "Error", "isn't active", "disable a second time")
+		end)
+	end)
+
+	-- Commands that act on another player ------------------------------------------------------------------
+	T.suite("Commands: other players", function()
+		T.cover("Teleport", "Orbit", "Follow", "View")
+
+		T.test("Teleport: moves you onto the target, and rejects bad targets", function()
+			local Target = E.Dummy("Target", Vector3.new(30, 0, 0))
+			local Result = Data.Teleport.Callback({ Target })
+
+			T.eq(Result.Result, "Success", Result.Message)
+			T.has(Result.Message, "Teleport success")
+			T.near(Distance(E.Root().Position, Target.Character.HumanoidRootPart.Position), 0, 1, "you are on the target")
+
+			local Self = Data.Teleport.Callback({ Player })
+			T.eq(Self.Result, "Failed", "teleport to self")
+
+			local Ghost = E.Dummy("Ghost")
+			Ghost.Character = nil
+			T.has(Data.Teleport.Callback({ Ghost }).Message, "Target player has no Character", "no character")
+
+			local Bodiless = E.Dummy("Bodiless")
+			Bodiless.Character.HumanoidRootPart:Destroy()
+			T.has(Data.Teleport.Callback({ Bodiless }).Message, "Target player missing HumanoidRootPart", "no root")
+		end)
+
+		T.test("Orbit: circles the target, releases the body, and rejects bad targets", function()
+			local Target = E.Dummy("Target")
+			local Center = Target.Character.HumanoidRootPart.Position
+			local On = Data.Orbit.Callback({ 10, Target, 2, true })
+
+			T.eq(On.Result, "Success", On.Message)
+			T.has(On.Message, "Orbit enabled")
+			E.Frames(15)
+
+			local Root = E.Root()
+			local Flat = Vector3.new(Root.Position.X - Center.X, 0, Root.Position.Z - Center.Z).Magnitude
+			T.near(Flat, 10, 0.5, "orbit radius")
+			T.ok(Root.Anchored, "the body is anchored while orbiting")
+
+			local Off = Data.Orbit.Callback({ 10, Target, 2, false })
+			T.eq(Off.Result, "Success", Off.Message)
+			T.has(Off.Message, "Orbit disabled")
+			T.no(E.Root().Anchored, "the body is released")
+			T.ok(E.Humanoid().AutoRotate, "auto-rotate is restored")
+
+			T.has(Data.Orbit.Callback({ 10, Target, 2, false }).Message, "isn't active", "disable while inactive")
+			T.has(Data.Orbit.Callback({ 10, Player, 2, true }).Message, "silly", "orbit yourself")
+
+			local Ghost = E.Dummy("Ghost")
+			Ghost.Character = nil
+			T.has(Data.Orbit.Callback({ 10, Ghost, 2, true }).Message, "Target character not found", "no character")
+
+			local Bodiless = E.Dummy("Bodiless")
+			Bodiless.Character.HumanoidRootPart:Destroy()
+			T.has(Data.Orbit.Callback({ 10, Bodiless, 2, true }).Message, "Target player has no HumanoidRootPart", "no root")
+		end)
+
+		T.test("Follow: turns you to face the target, and rejects bad targets", function()
+			local Target = E.Dummy("Target", Vector3.new(30, 0, 40))
+			local On = Data.Follow.Callback({ Target, true, false })
+
+			T.eq(On.Result, "Success", On.Message)
+			T.has(On.Message, "Following Target")
+			E.Frames(5)
+
+			local ToTarget = (Target.Character.HumanoidRootPart.Position - E.Root().Position) * Vector3.new(1, 0, 1)
+			T.ok(E.Root().CFrame.LookVector:Dot(ToTarget.Unit) > 0.95, "you are facing the target")
+
+			local Off = Data.Follow.Callback({ Target, false, false })
+			T.eq(Off.Result, "Success", Off.Message)
+			T.has(Off.Message, "Follow disabled")
+			T.has(Data.Follow.Callback({ Target, false, false }).Message, "isn't active", "disable while inactive")
+			T.has(Data.Follow.Callback({ Player, true, false }).Message, "cannot follow yourself", "follow yourself")
+
+			local Ghost = E.Dummy("Ghost")
+			Ghost.Character = nil
+			T.has(Data.Follow.Callback({ Ghost, true, false }).Message, "Target player has no Character", "no character")
+		end)
+
+		T.test("View: points the camera at the target, restores it, and rejects bad targets", function()
+			local Target = E.Dummy("Viewed")
+			local Before = E.Highest()
+			local On = Data.View.Callback({ Target, true })
+
+			T.eq(On.Result, "Success", On.Message)
+			T.has(On.Message, "Viewing Viewed")
+			T.has(E.Since(Before).All, "Inventory of Viewed:", "inventory is listed")
+			T.has(E.Since(Before).All, "Humanoid properties:", "humanoid properties are listed")
+			E.Frames(3)
+			T.eq(workspace.CurrentCamera.CameraSubject, Target.Character:FindFirstChildOfClass("Humanoid"), "camera follows the target")
+
+			local Off = Data.View.Callback({ Target, false })
+			T.eq(Off.Result, "Success", Off.Message)
+			T.has(Off.Message, "View disabled")
+			T.eq(workspace.CurrentCamera.CameraSubject, E.Humanoid(), "camera is back on you")
+			T.has(Data.View.Callback({ Target, false }).Message, "isn't active", "disable while inactive")
+			T.has(Data.View.Callback({ Player, true }).Message, "waste memory", "view yourself")
+
+			local Ghost = E.Dummy("Ghost")
+			Ghost.Character = nil
+			T.has(Data.View.Callback({ Ghost, true }).Message, "no character", "no character")
+		end)
+	end)
+
+	-- Waypoints and position ---------------------------------------------------------------------------------
+	T.suite("Commands: waypoints", function()
+		T.cover("SetWaypoint", "GotoWaypoint", "DeleteWaypoint", "Waypoints", "Position")
+
+		T.test("Position: prints coordinates and facing", function()
+			local Out = E.Run("pos")
+			Expect(Out, "Success", "Displayed your position", "pos")
+			T.has(Out.All, "Position: ")
+			T.has(Out.All, "Facing: ")
+		end)
+
+		T.test("waypoints: save, update, list, return to, delete", function()
+			Expect(E.Run("waypoints"), "Success", "No waypoints saved yet", "empty list")
+
+			local Start = E.Root().Position
+			Expect(E.Run("setwp alpha"), "Success", "Saved waypoint 'alpha'", "save")
+			Expect(E.Run("wp alpha"), "Success", "Updated waypoint 'alpha'", "update")
+
+			local List = E.Run("waypoints")
+			T.has(List.All, "alpha - ", "listed")
+			T.has(List.Last.Text, "1 waypoint(s) saved", "count")
+
+			E.Root().CFrame += Vector3.new(0, 0, 80)
+			E.Frames(2)
+			Expect(E.Run("gotowp ALPHA"), "Success", "Teleported to waypoint 'alpha'", "case-insensitive goto")
+			T.near(Distance(E.Root().Position, Start), 0, 2, "back at the saved spot")
+
+			Expect(E.Run("gotowp nowhere"), "Error", "doesn't exist", "goto unknown")
+			Expect(E.Run("delwp alpha"), "Success", "Deleted waypoint 'alpha'", "delete")
+			Expect(E.Run("delwp alpha"), "Error", "doesn't exist", "delete again")
+			Expect(E.Run("gotowp alpha"), "Error", "doesn't exist", "goto deleted")
+			T.eq(next(Store.Waypoints), nil, "the store is empty")
+		end)
+	end)
+
+	-- Everything else ----------------------------------------------------------------------------------------------
+	T.suite("Commands: console and info", function()
+		T.cover("Help", "Credits", "Controls", "Clear", "GetPlayerList", "GetGameInfo", "GetCommandInfo", "Network")
+
+		T.test("Help: lists every visible command and no hidden ones", function()
+			local Out = E.Run("help")
+			Expect(Out, "Success", "Command list displayed", "help")
+			T.has(Out.All, "Available commands:")
+			T.has(Out.All, "Teleport (Tp, Goto, Moveto)", "aliases are shown")
+
+			local Visible = 0
+
+			for Name, Def in pairs(Data) do
+				if Def.Hidden then
+					T.lacks(Out.All, Name .. " (", "hidden command " .. Name .. " is listed")
+					T.lacks(Out.All, "\n" .. Name .. "\n", "hidden command " .. Name .. " is listed")
+				else
+					Visible += 1
+				end
+			end
+
+			-- header, the chaining hint and the final success message, plus a line when you have saved aliases
+			local Extra = 3
+
+			if Ctx.Aliases and #Ctx.Aliases.GetNames() > 0 then
+				Extra += 1
+			end
+
+			T.has(Out.All, "Chain commands with", "the chaining hint")
+			T.eq(#Out - Extra, Visible, "one line per visible command")
+		end)
+
+		T.test("Credits and Controls print their information", function()
+			local Credits = E.Run("credits")
+			T.eq(Credits.Last.Text, "--CommandPrompt")
+			T.has(Credits.All, "Developed by")
+
+			local Controls = E.Run("controls")
+			Expect(Controls, "Success", "CommandPrompt controls displayed", "controls")
+			T.has(Controls.All, "Fly Controls:")
+		end)
+
+		T.test("Clear: empties the console", function()
+			E.Run("help")
+			T.ok(FeedMessages() > 5, "there is something to clear")
+			Expect(E.Run("clear"), "Success", "Console cleared", "clear")
+			T.eq(FeedMessages(), 1, "only the confirmation is left")
+		end)
+
+		T.test("GetPlayerList and GetGameInfo print what they promise", function()
+			local Players = E.Run("players")
+			Expect(Players, "Success", "Player list shown", "players")
+			T.has(Players.All, "Name: " .. Player.Name)
+
+			local Info = E.Run("gameinfo")
+			T.has(Info.All, "PlaceID: " .. game.PlaceId, "place id")
+			T.has(Info.All, "IsStudio: Yes", "studio flag")
+
+			for _, Message in ipairs(Info) do
+				T.no(Message.Kind == "Error", "gameinfo printed an error: " .. Message.Text)
+			end
+		end)
+
+		T.test("GetCommandInfo: shows details and refuses unknown and hidden commands", function()
+			local Out = E.Run("info teleport")
+			T.has(Out.All, "Command: Teleport")
+			T.has(Out.All, "Args: OtherPlayer")
+			T.has(Out.All, "Aliases: Tp, Goto, Moveto")
+			T.has(Out.All, "CleanupOnDeath: false")
+			T.has(Out.All, "Description: Teleports you to the specified player.")
+			T.has(E.Run("gci tp").All, "Command: Teleport", "by alias")
+			Expect(E.Run("info nothere"), "Error", "Invalid command", "unknown")
+			Expect(E.Run("info shrek"), "Error", "Nah bro idk what ur talking bout", "hidden")
+		end)
+
+		T.test("Network: prints diagnostics", function()
+			local Out = E.Run("ping")
+			Expect(Out, "Success", "Network diagnostics completed", "ping")
+			T.has(Out.All, "NETWORK DIAGNOSTICS")
+			T.has(Out.All, "Overall Status:")
+			T.has(Out.All, "Total Instances:")
+		end)
+	end)
+
+	T.suite("Commands: character", function()
+		T.cover("Sit", "Reset", "IncreasePerformance")
+
+		T.test("Sit: sits down, and refuses when already sitting", function()
+			Expect(E.Run("sit"), "Success", "Sitting down", "sit")
+			T.ok(E.Humanoid().Sit, "the humanoid is sitting")
+			Expect(E.Run("sit"), "Error", "already sitting", "sit again")
+		end)
+
+		T.test("Reset: kills the character and a new one spawns", function()
+			local Old = Player.Character
+			Expect(E.Run("reset"), "Success", "Resetting character", "reset")
+
+			local New = E.Until(function()
+				local Character = Player.Character
+				return Character ~= Old and Character and Character:FindFirstChild("HumanoidRootPart") and Character or nil
+			end, 20)
+
+			T.ok(New, "a new character spawned")
+			E.Frames(5)
+			E.Refresh()
+		end)
+
+		T.test("IncreasePerformance: runs, reports a result, and lowers the graphics load", function()
+			local Start = E.Highest()
+
+			Expect(E.Run("fpsboost false"), "Error", "isn't active", "disable while inactive")
+			Expect(E.Run("fpsboost true"), "Success", "Performance boost enabled", "enable")
+			T.lacks(E.Since(Start).All, "Execution error", "the command must not throw")
+			T.eq(Lighting.GlobalShadows, false, "shadows are off")
+			T.eq(Lighting.EnvironmentDiffuseScale, 0, "diffuse scale is zero")
+
+			local First = Values("IncreasePerformance").Connection
+			T.ok(First and First.Connected, "it watches for new objects")
+
+			Expect(E.Run("fpsboost true"), "Success", "Performance boost enabled", "enable again")
+			T.no(First.Connected, "the first watcher was replaced, not leaked")
+
+			Expect(E.Run("fpsboost false"), "Success", "Performance boost disabled", "disable")
+			T.no(Values("IncreasePerformance").Connection, "the watcher is removed")
+			T.eq(Lighting.GlobalShadows, E.Base().Light.GlobalShadows, "shadows are back")
+			Expect(E.Run("fpsboost false"), "Error", "isn't active", "disable a second time")
+		end)
+	end)
+
+	T.suite("Commands: command tools", function()
+		T.cover("DisableCommand", "RepeatCommand", "LoopCommand", "Lucky", "Hacking")
+
+		T.test("DisableCommand: turns a running command off and explains problems", function()
+			E.Run("noclip true")
+			Expect(E.Run("disablecommand noclip"), "Success", "Noclip disabled", "disable a running command")
+			T.no(Values("Noclip").Active, "Noclip is off")
+			Expect(E.Run("disable fly"), "Error", "Fly isn't active", "not running")
+			Expect(E.Run("disable nope"), "Error", "Command 'nope' doesn't exist", "unknown")
+			Expect(E.Run("disable teleport"), "Error", "Teleport doesn't support toggling", "no Toggle argument")
+		end)
+
+		T.test("RepeatCommand: runs the command you name RepeatCount times", function()
+			Expect(E.Run("repeat nope 2"), "Error", "Unknown command", "unknown command")
+			Expect(E.Run("repeat loop 2"), "Error", "can't repeat the loop", "can't repeat loop")
+			Expect(E.Run("repeat repeat 2"), "Error", "can't repeat the loop", "can't repeat repeat")
+			Expect(E.Run("repeat position 0"), "Error", "whole number", "count below 1")
+			Expect(E.Run("repeat position 1.5"), "Error", "whole number", "fractional count")
+			Expect(E.Run("repeat position 101"), "Error", "more than 100", "count too high")
+
+			local Start = E.Highest()
+			E.Run("repeat position 3")
+			E.Until(function() return CountIn(E.Since(Start), "Displayed your position.") >= 3 end, 4)
+			T.eq(CountIn(E.Since(Start), "Displayed your position."), 3, "position ran three times")
+
+			Start = E.Highest()
+			E.Run("repeat \"position ; position\" 2")
+			E.Until(function() return CountIn(E.Since(Start), "Displayed your position.") >= 4 end, 4)
+			T.eq(CountIn(E.Since(Start), "Displayed your position."), 4, "a chained line ran twice (4 positions)")
+		end)
+
+		T.test("LoopCommand: loops the command you name until stopped", function()
+			Expect(E.Run("loop true 0.2 nope"), "Error", "Unknown command", "unknown command")
+			Expect(E.Run("loop true 0.2 loop"), "Error", "can't loop the loop", "can't loop loop")
+			Expect(E.Run("loop true -1 position"), "Error", "mean -1", "negative delay")
+
+			-- The loop prints its first iteration right away, so the answer is not always the last line
+			local function Printed(Out, Kind, Text)
+				for _, Message in ipairs(Out) do
+					if Message.Kind == Kind and string.find(Message.Text, Text, 1, true) then
+						return true
+					end
+				end
+
+				return false
+			end
+
+			local Start = E.Highest()
+			T.ok(Printed(E.Run("loop true 0.2 position"), "Success", "Loop enabled"), "start: printed 'Loop enabled'")
+			T.ok(Printed(E.Run("loop true 0.2 position"), "Error", "already is an active loop"), "second loop: printed the error")
+			E.Until(function() return CountIn(E.Since(Start), "Displayed your position.") >= 3 end, 8)
+
+			local Seen = CountIn(E.Since(Start), "Displayed your position.")
+			T.ok(Seen >= 3, "the loop kept running (ran " .. Seen .. " times)")
+
+			Expect(E.Run("loop false 0.2 position"), "Success", "Loop disabled", "stop")
+			task.wait(1)
+
+			local After = CountIn(E.Since(Start), "Displayed your position.")
+			task.wait(1)
+			T.eq(CountIn(E.Since(Start), "Displayed your position."), After, "no more iterations after stopping")
+			Expect(E.Run("loop false 0.2 position"), "Error", "Loop isn't active", "stop again")
+		end)
+
+		T.test("LoopCommand: several loops at once, each stopped on its own", function()
+			local function Printed(Out, Kind, Text)
+				for _, Message in ipairs(Out) do
+					if Message.Kind == Kind and string.find(Message.Text, Text, 1, true) then
+						return true
+					end
+				end
+
+				return false
+			end
+
+			local Start = E.Highest()
+
+			-- A quoted chained line loops as one unit
+			T.ok(Printed(E.Run("loop true 0.2 \"position ; position\""), "Success", "Loop enabled"), "chained line: loop started")
+			T.ok(Printed(E.Run("loop true 0.2 \"position ; position\""), "Error", "already is an active loop"), "same line twice is refused")
+
+			-- A different command gets its own loop while the first keeps running
+			T.ok(Printed(E.Run("loop true 0.2 position"), "Success", "2 loops running"), "second loop runs alongside the first")
+
+			E.Until(function() return CountIn(E.Since(Start), "Displayed your position.") >= 8 end, 8)
+			T.ok(CountIn(E.Since(Start), "Displayed your position.") >= 8, "both loops kept running")
+
+			-- Stopping 'position' leaves the chained loop alone
+			T.ok(Printed(E.Run("loop false 0.2 position"), "Success", "Loop disabled for position"), "stopped only position")
+			local Mid = CountIn(E.Since(Start), "Displayed your position.")
+			E.Until(function() return CountIn(E.Since(Start), "Displayed your position.") >= Mid + 4 end, 8)
+			T.ok(CountIn(E.Since(Start), "Displayed your position.") >= Mid + 4, "the chained loop kept running")
+
+			T.ok(Printed(E.Run("loop false 0.2 \"position ; position\""), "Success", "Loop disabled for"), "stopped the chained loop")
+			task.wait(1)
+
+			local After = CountIn(E.Since(Start), "Displayed your position.")
+			task.wait(1)
+			T.eq(CountIn(E.Since(Start), "Displayed your position."), After, "no more iterations after stopping")
+			Expect(E.Run("loop false 0.2 position"), "Error", "Loop isn't active", "stop again")
+		end)
+
+		T.test("Lucky: always builds a command line that can run", function()
+			local Lines = {}
+			Ctx.ExecuteCommand = function(Line)
+				table.insert(Lines, Line)
+			end
+
+			for _ = 1, 60 do
+				E.Run("lucky")
+			end
+
+			Ctx.ExecuteCommand = nil
+			E.Reset()
+
+			local Bad = {}
+
+			for _, Line in ipairs(Lines) do
+				local Words = string.split(Line, " ")
+				local Def = Data[Words[1]]
+
+				if not Def then
+					Bad[Words[1]] = "unknown command: " .. Line
+				elseif Def.Hidden then
+					Bad[Words[1]] = "picked a hidden command: " .. Line
+				elseif #Words - 1 ~= #Def.Args then
+					Bad[Words[1]] = string.format("'%s' needs %d argument(s) but got %d", Line, #Def.Args, #Words - 1)
+				end
+			end
+
+			local Problems = {}
+
+			for _, Message in pairs(Bad) do
+				table.insert(Problems, Message)
+			end
+
+			table.sort(Problems)
+			T.ok(#Lines > 0, "Lucky ran something")
+			T.eq(#Problems, 0, "unrunnable lines:\n  " .. table.concat(Problems, "\n  "))
+		end)
+
+		T.test("Hacking: starts and stops the fake hacking feed", function()
+			local Start = E.Highest()
+			E.Run("hacking")
+			T.ok(Values("Hacking").Active, "started")
+			E.Until(function() return #E.Since(Start) > 6 end, 6)
+			T.ok(#E.Since(Start) > 6, "the feed is printing")
+
+			E.Run("hacking")
+			T.no(Values("Hacking").Active, "stopped")
+			task.wait(0.5)
+
+			local Count = #E.Since(Start)
+			task.wait(0.5)
+			T.eq(#E.Since(Start), Count, "nothing prints after it stops")
+		end)
+	end)
+
+	T.suite("Commands: easter eggs", function()
+		T.cover("Bang", "Skid", "Dice", "Shrek", "TestError")
+
+		T.test("Bang, Skid, Dice and Shrek print their art without errors", function()
+			local Bang = E.Run("bang")
+			T.eq(Bang.Last.Text, "Super kewl easter egg.")
+
+			local Skid = E.Run("skid")
+			T.has(Skid.All, "Wow")
+			T.has(Skid.Last.Text, "are.")
+
+			T.has(E.Run("dice").All, "You rolled ")
+			T.eq(E.Run("shrek").Last.Text, "Bet u didn expect that to hapen.")
+
+			for _, Out in ipairs({ Bang, Skid }) do
+				for _, Message in ipairs(Out) do
+					T.no(Message.Kind == "Error", "printed an error: " .. Message.Text)
+				end
+			end
+		end)
+
+		T.test("TestError: a throwing command is reported and the console keeps working", function()
+			local Out = E.Run("testerror")
+			T.has(Out.All, "Execution error", "reported")
+			T.has(Out.All, "This is a test error!", "message kept")
+			T.has(Out.All, "tell the developer", "developer hint")
+			T.eq(E.Run("credits").Last.Text, "--CommandPrompt", "the console still works")
+		end)
+	end)
+
+	T.suite("Commands: Studio limits", function()
+		T.cover("JoinGame", "Rejoin", "ServerHop", "LoadScript", "Reload", "GetPlayerInfo")
+
+		T.test("commands that need Roblox or an executor refuse politely in Studio", function()
+			Expect(E.Run("joingame 1818"), "Error", "can't be used in studio", "JoinGame")
+			Expect(E.Run("rj"), "Error", "can't be used here", "Rejoin")
+			Expect(E.Run("hop"), "Error", "can't be used in Studio", "ServerHop")
+			Expect(E.Run("loadscript https://example.com/x.lua"), "Error", "only available in an executor", "LoadScript")
+			Expect(E.Run("reload"), "Error", "requires an executor", "Reload")
+		end)
+
+		T.test("GetPlayerInfo: an unknown user name is reported", function()
+			Expect(E.Run("playerinfo !!invalid!!"), "Error", "Invalid name", "unknown user")
+		end)
+	end)
+end

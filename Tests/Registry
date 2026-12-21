@@ -1,0 +1,174 @@
+-- Tests.Registry
+-- Static checks on every loaded command definition: shape, argument types, aliases, overrides, and test coverage.
+
+return function(Ctx, T, E)
+	local Data = Ctx.CommandData
+	local ValidTypes = { String = true, Number = true, Boolean = true, Player = true }
+
+	local function Sorted(List)
+		table.sort(List)
+		return "\n  " .. table.concat(List, "\n  ")
+	end
+
+	T.suite("Registry", function()
+
+		T.test("every module in the Commands folder loaded", function()
+			local Missing = {}
+
+			for _, Module in ipairs(Ctx.CommandPromptGUI:WaitForChild("Commands"):GetChildren()) do
+				if Module:IsA("ModuleScript") and not Data[Module.Name] then
+					table.insert(Missing, Module.Name)
+				end
+			end
+
+			T.eq(#Missing, 0, "modules that failed to load:" .. Sorted(Missing))
+		end)
+
+		T.test("definitions have the fields the Client relies on", function()
+			local Problems = {}
+
+			for Name, Def in pairs(Data) do
+				local function Bad(Why)
+					table.insert(Problems, Name .. ": " .. Why)
+				end
+
+				if type(Def.Alias) ~= "table" then
+					Bad("Alias is not a table")
+				else
+					for _, Alias in ipairs(Def.Alias) do
+						if type(Alias) ~= "string" then
+							Bad("an alias is not a string")
+						elseif Alias == "" and not Def.Hidden then
+							Bad("empty alias on a visible command")
+						end
+					end
+				end
+
+				if type(Def.Args) ~= "table" then
+					Bad("Args is not a table")
+				else
+					local Seen = {}
+
+					for Index, Arg in ipairs(Def.Args) do
+						if type(Arg.Name) ~= "string" then
+							Bad("argument " .. Index .. " has no Name")
+						elseif Seen[Arg.Name] then
+							Bad("two arguments are named " .. Arg.Name)
+						else
+							Seen[Arg.Name] = true
+						end
+
+						if not ValidTypes[Arg.Type] then
+							Bad("argument " .. tostring(Arg.Name) .. " has invalid Type " .. tostring(Arg.Type))
+						end
+					end
+				end
+
+				if type(Def.Description) ~= "string" then
+					Bad("Description is not a string")
+				end
+
+				if type(Def.Callback) ~= "function" then
+					Bad("Callback is not a function")
+				end
+
+				if Def.CleanupOnDeath ~= nil and type(Def.CleanupOnDeath) ~= "boolean" then
+					Bad("CleanupOnDeath is not a boolean")
+				end
+
+				local Inner = Def.Data
+
+				if type(Inner) ~= "table" or type(Inner.StoredValues) ~= "table" then
+					Bad("Data.StoredValues is missing")
+				else
+					if type(Inner.Connect) ~= "function" then
+						Bad("Data.Connect is missing")
+					end
+
+					if type(Inner.Disconnect) ~= "function" then
+						Bad("Data.Disconnect is missing")
+					end
+				end
+			end
+
+			T.eq(#Problems, 0, "malformed definitions:" .. Sorted(Problems))
+		end)
+
+		T.test("command names and aliases are unique (case-insensitive)", function()
+			local Owner, Clashes = {}, {}
+
+			local function Claim(Word, Name)
+				Word = string.lower(Word)
+
+				if Word == "" then
+					return
+				end
+
+				if Owner[Word] and Owner[Word] ~= Name then
+					table.insert(Clashes, string.format("'%s' belongs to both %s and %s", Word, Owner[Word], Name))
+				else
+					Owner[Word] = Name
+				end
+			end
+
+			for Name, Def in pairs(Data) do
+				Claim(Name, Name)
+
+				for _, Alias in ipairs(Def.Alias or {}) do
+					Claim(Alias, Name)
+				end
+			end
+
+			T.eq(#Clashes, 0, "clashes:" .. Sorted(Clashes))
+		end)
+
+		T.test("Overrides only name other commands that exist", function()
+			local Problems = {}
+
+			for Name, Def in pairs(Data) do
+				for _, Other in ipairs(Def.Overrides or {}) do
+					if not Data[Other] then
+						table.insert(Problems, Name .. " overrides unknown command " .. Other)
+					elseif Other == Name then
+						table.insert(Problems, Name .. " overrides itself")
+					end
+				end
+			end
+
+			T.eq(#Problems, 0, "bad overrides:" .. Sorted(Problems))
+		end)
+
+		T.test("an argument called Toggle is always a Boolean", function()
+			local Problems = {}
+
+			for Name, Def in pairs(Data) do
+				for _, Arg in ipairs(Def.Args or {}) do
+					if Arg.Name == "Toggle" and Arg.Type ~= "Boolean" then
+						table.insert(Problems, Name .. " has a Toggle of type " .. tostring(Arg.Type))
+					end
+				end
+			end
+
+			T.eq(#Problems, 0, "bad toggles:" .. Sorted(Problems))
+		end)
+
+		T.test("RunTests is registered and takes no arguments", function()
+			T.cover("RunTests")
+			T.ok(Data.RunTests, "RunTests is loaded")
+			T.eq(#Data.RunTests.Args, 0, "argument count")
+		end)
+
+		-- Registered last in the run order: every suite has added its T.cover calls by the time this executes
+		T.test("every command has at least one test", function()
+			local Untested = {}
+
+			for Name in pairs(Data) do
+				if not T.Covered[Name] then
+					table.insert(Untested, Name)
+				end
+			end
+
+			T.eq(#Untested, 0, "commands with no test:" .. Sorted(Untested))
+		end)
+	end)
+end

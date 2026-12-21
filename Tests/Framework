@@ -1,0 +1,138 @@
+-- Tests.Framework
+-- Tiny test runner. T.suite / T.test register tests, T.eq / T.ok / ... assert, T.run executes them one at a
+-- time (each in its own thread, with a timeout) and returns the results. Returns function() -> T.
+
+return function()
+	local T = {}
+	local Registered = {}
+	local CurrentSuite = ""
+
+	T.Covered = {}
+
+	function T.suite(Name, Body)
+		CurrentSuite = Name
+		Body()
+		CurrentSuite = ""
+	end
+
+	function T.test(Name, Body)
+		table.insert(Registered, { Suite = CurrentSuite, Name = Name, Body = Body })
+	end
+
+	-- Marks commands as tested, so the coverage check can tell when one was forgotten
+	function T.cover(...)
+		for _, Name in ipairs({ ... }) do
+			T.Covered[Name] = true
+		end
+	end
+
+	local function Show(Value)
+		if type(Value) == "string" then
+			return string.format("%q", Value)
+		end
+
+		return tostring(Value)
+	end
+
+	local function Label(Note)
+		return Note and (Note .. ": ") or ""
+	end
+
+	function T.eq(Actual, Expected, Note)
+		if Actual ~= Expected then
+			error(string.format("%sexpected %s, got %s", Label(Note), Show(Expected), Show(Actual)), 2)
+		end
+	end
+
+	function T.ok(Value, Note)
+		if not Value then
+			error(Label(Note) .. "expected a truthy value, got " .. Show(Value), 2)
+		end
+	end
+
+	function T.no(Value, Note)
+		if Value then
+			error(Label(Note) .. "expected a falsy value, got " .. Show(Value), 2)
+		end
+	end
+
+	-- Plain-text "contains" (no Lua patterns)
+	function T.has(Text, Part, Note)
+		if type(Text) ~= "string" or not string.find(Text, Part, 1, true) then
+			error(string.format("%sexpected %s to contain %s", Label(Note), Show(Text), Show(Part)), 2)
+		end
+	end
+
+	function T.lacks(Text, Part, Note)
+		if type(Text) == "string" and string.find(Text, Part, 1, true) then
+			error(string.format("%sexpected %s not to contain %s", Label(Note), Show(Text), Show(Part)), 2)
+		end
+	end
+
+	function T.near(Actual, Expected, Tolerance, Note)
+		if type(Actual) ~= "number" or math.abs(Actual - Expected) > Tolerance then
+			error(string.format("%sexpected %s (+/- %s), got %s", Label(Note), tostring(Expected), tostring(Tolerance), tostring(Actual)), 2)
+		end
+	end
+
+	-- Options: Filter (substring of "Suite > Name"), Timeout, Before(Test), After(Test), OnResult(Name, Passed, Message, Seconds)
+	function T.run(Options)
+		Options = Options or {}
+
+		local Filter = Options.Filter and string.lower(Options.Filter) or nil
+		local Timeout = Options.Timeout or 30
+		local Results = { Passed = 0, Failed = 0, Total = 0, Failures = {} }
+		local Started = os.clock()
+
+		for _, Test in ipairs(Registered) do
+			local Full = Test.Suite .. " > " .. Test.Name
+
+			if Filter and not string.find(string.lower(Full), Filter, 1, true) then
+				continue
+			end
+
+			Results.Total += 1
+
+			if Options.Before then
+				pcall(Options.Before, Test)
+			end
+
+			local Done, Success, Err = false, false, nil
+			local TestStarted = os.clock()
+
+			task.spawn(function()
+				Success, Err = xpcall(Test.Body, tostring)
+				Done = true
+			end)
+
+			while not Done and os.clock() - TestStarted < Timeout do
+				task.wait()
+			end
+
+			if not Done then
+				Success, Err = false, string.format("timed out after %ds", Timeout)
+			end
+
+			if Options.After then
+				pcall(Options.After, Test)
+			end
+
+			if Success then
+				Results.Passed += 1
+			else
+				Results.Failed += 1
+				table.insert(Results.Failures, { Name = Full, Message = tostring(Err) })
+			end
+
+			if Options.OnResult then
+				Options.OnResult(Full, Success, tostring(Err), os.clock() - TestStarted)
+			end
+		end
+
+		Results.Seconds = os.clock() - Started
+
+		return Results
+	end
+
+	return T
+end

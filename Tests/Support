@@ -1,0 +1,320 @@
+-- Tests.Support
+-- Helpers shared by the suites: run a command line through the real pipeline and capture what it printed,
+-- character access, waiting, dummy players, and a Reset that puts the world back between tests.
+-- Returns function(Ctx, T) -> E.
+
+return function(Ctx, T)
+	local E = {}
+
+	local Player = Ctx.Player
+	local Lighting = Ctx.Lighting
+	local RunService = Ctx.RunService
+	local Feed = Ctx.FeedScrollingFrame
+	local Execute = Ctx.ExecuteCommand
+
+	local Tracked = {}
+	local ResetHooks = {}
+	local Baseline = nil
+
+	-- Character -----------------------------------------------------------------------------
+	function E.Character()
+		return Player.Character
+	end
+
+	function E.Humanoid()
+		local Character = Player.Character
+		return Character and Character:FindFirstChildOfClass("Humanoid")
+	end
+
+	function E.Root()
+		local Character = Player.Character
+		return Character and Character:FindFirstChild("HumanoidRootPart")
+	end
+
+	-- Waiting ------------------------------------------------------------------------------------
+	function E.Frames(Count)
+		for _ = 1, Count or 2 do
+			RunService.Heartbeat:Wait()
+		end
+	end
+
+	function E.Until(Condition, Timeout)
+		local Started = os.clock()
+
+		repeat
+			local Value = Condition()
+
+			if Value then
+				return Value
+			end
+
+			task.wait()
+		until os.clock() - Started > (Timeout or 3)
+
+		return nil
+	end
+
+	-- Console output ---------------------------------------------------------------------------
+	local function Near(Color, R, G, B)
+		return math.abs(Color.R * 255 - R) < 3
+			and math.abs(Color.G * 255 - G) < 3
+			and math.abs(Color.B * 255 - B) < 3
+	end
+
+	local function KindOf(Color)
+		if Near(Color, 200, 65, 65) then
+			return "Error"
+		elseif Near(Color, 100, 200, 100) then
+			return "Success"
+		elseif Near(Color, 220, 220, 220) then
+			return "Info"
+		end
+
+		return "Other"
+	end
+
+	local function Highest()
+		local Max = 0
+
+		for _, Child in ipairs(Feed:GetChildren()) do
+			local Index = tonumber(string.match(Child.Name, "^Message(%d+)$") or string.match(Child.Name, "^Log(%d+)$") or "")
+
+			if Index then
+				Max = math.max(Max, Index)
+			end
+		end
+
+		return Max
+	end
+
+	-- Every message printed after message number `After`, oldest first.
+	-- .All is the text joined with newlines, .Last the final message ({Text, Kind}; Kind is Error, Success, Info or Other)
+	local function Collect(After)
+		local Out = {}
+
+		for _, Child in ipairs(Feed:GetChildren()) do
+			local Index = tonumber(string.match(Child.Name, "^Message(%d+)$") or "")
+
+			if Index and Index > After then
+				table.insert(Out, { N = Index, Text = Child.Text, Kind = KindOf(Child.TextColor3) })
+			end
+		end
+
+		table.sort(Out, function(A, B)
+			return A.N < B.N
+		end)
+
+		local Lines = {}
+
+		for _, Message in ipairs(Out) do
+			table.insert(Lines, Message.Text)
+		end
+
+		Out.All = table.concat(Lines, "\n")
+		Out.Last = Out[#Out] or { Text = "", Kind = "None" }
+
+		return Out
+	end
+
+	E.Highest = Highest
+	E.Since = Collect
+
+	-- Runs a line through the real pipeline (parse, resolve arguments, overrides, callback) and returns what it printed
+	function E.Run(Text)
+		local Before = Highest()
+
+		Execute(Text)
+
+		return Collect(Before)
+	end
+
+	-- Instances for tests -------------------------------------------------------------------------
+	function E.Track(Item)
+		table.insert(Tracked, Item)
+		return Item
+	end
+
+	function E.OnReset(Hook)
+		table.insert(ResetHooks, Hook)
+	end
+
+	function E.Part(Name, Position, Transparency)
+		local Part = Instance.new("Part")
+		Part.Name = Name
+		Part.Anchored = true
+		Part.CanCollide = false
+		Part.Size = Vector3.new(2, 2, 2)
+		Part.Transparency = Transparency or 0
+		Part.CFrame = CFrame.new(Position or (E.Root().Position + Vector3.new(0, 20, 30)))
+		Part.Parent = workspace
+
+		return E.Track(Part)
+	end
+
+	-- A stand-in for another player: a table shaped like the bits of Player the commands read, with a real character model
+	function E.Dummy(Name, Offset)
+		local Model = Instance.new("Model")
+		Model.Name = Name
+
+		local Root = Instance.new("Part")
+		Root.Name = "HumanoidRootPart"
+		Root.Size = Vector3.new(2, 2, 1)
+		Root.Anchored = true
+		Root.CanCollide = false
+		Root.CFrame = E.Root().CFrame * CFrame.new(Offset or Vector3.new(20, 0, 0))
+		Root.Parent = Model
+
+		local Humanoid = Instance.new("Humanoid")
+		Humanoid.Parent = Model
+
+		Model.PrimaryPart = Root
+		Model.Parent = workspace
+		E.Track(Model)
+
+		return {
+			Name = Name,
+			DisplayName = Name,
+			UserId = 0,
+			Character = Model,
+			TeamColor = BrickColor.new("White"),
+			FindFirstChildOfClass = function()
+				return nil
+			end,
+		}
+	end
+
+	-- World state ------------------------------------------------------------------------------------
+	local LightProperties = {
+		"Brightness", "Ambient", "OutdoorAmbient", "ExposureCompensation", "ClockTime",
+		"FogStart", "FogEnd", "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale",
+	}
+
+	function E.Snapshot()
+		local Humanoid, Root = E.Humanoid(), E.Root()
+
+		Baseline = {
+			Gravity = workspace.Gravity,
+			FOV = workspace.CurrentCamera.FieldOfView,
+			Zoom = Player.CameraMaxZoomDistance,
+			Walk = Humanoid.WalkSpeed,
+			Jump = Humanoid.JumpPower,
+			Hip = Humanoid.HipHeight,
+			CFrame = Root.CFrame,
+			Light = {},
+		}
+
+		for _, Property in ipairs(LightProperties) do
+			Baseline.Light[Property] = Lighting[Property]
+		end
+	end
+
+	function E.Base()
+		return Baseline
+	end
+
+	-- After a respawn: keep the world settings, take the new body's values
+	function E.Refresh()
+		local Humanoid, Root = E.Humanoid(), E.Root()
+
+		Baseline.Walk, Baseline.Jump, Baseline.Hip = Humanoid.WalkSpeed, Humanoid.JumpPower, Humanoid.HipHeight
+		Baseline.CFrame = Root.CFrame
+	end
+
+	-- Kills the character and waits for the new one (and for CharacterAdded handlers to run)
+	function E.Kill()
+		local Old = Player.Character
+
+		E.Humanoid().Health = 0
+
+		local New = E.Until(function()
+			local Character = Player.Character
+
+			return Character ~= Old
+				and Character
+				and Character:FindFirstChildOfClass("Humanoid")
+				and Character:FindFirstChild("HumanoidRootPart")
+				and Character
+				or nil
+		end, 20)
+
+		E.Frames(6)
+
+		return New
+	end
+
+	-- Between tests: switch every command off, remove test objects and put the world back
+	function E.Reset()
+		Ctx.ExecuteCommand = Execute
+
+		for Name, Command in pairs(Ctx.CommandData) do
+			local Values = Command.Data and Command.Data.StoredValues
+
+			if Name ~= "RunTests" and type(Values) == "table" and next(Values) ~= nil then
+				if Command.Data.Disconnect then
+					pcall(Command.Data.Disconnect, Values)
+				end
+
+				table.clear(Values)
+			end
+		end
+
+		for _, Hook in ipairs(ResetHooks) do
+			pcall(Hook)
+		end
+
+		table.clear(ResetHooks)
+
+		for _, Item in ipairs(Tracked) do
+			pcall(function()
+				Item:Destroy()
+			end)
+		end
+
+		table.clear(Tracked)
+		table.clear(require(Ctx.Modules.WaypointStore).Waypoints)
+		table.clear(Ctx.LastCommandInfo)
+
+		if not Baseline then
+			return
+		end
+
+		workspace.Gravity = Baseline.Gravity
+		Player.CameraMaxZoomDistance = Baseline.Zoom
+
+		for Property, Value in pairs(Baseline.Light) do
+			Lighting[Property] = Value
+		end
+
+		local Camera = workspace.CurrentCamera
+		local Humanoid, Root = E.Humanoid(), E.Root()
+
+		if Camera then
+			Camera.FieldOfView = Baseline.FOV
+			Camera.CameraType = Enum.CameraType.Custom
+
+			if Humanoid then
+				Camera.CameraSubject = Humanoid
+			end
+		end
+
+		if Humanoid then
+			Humanoid.WalkSpeed = Baseline.Walk
+			Humanoid.JumpPower = Baseline.Jump
+			Humanoid.HipHeight = Baseline.Hip
+			Humanoid.Sit = false
+			Humanoid.Jump = false
+			Humanoid.PlatformStand = false
+			Humanoid.AutoRotate = true
+		end
+
+		if Root then
+			Root.Anchored = false
+			Root.CFrame = Baseline.CFrame
+			Root.AssemblyLinearVelocity = Vector3.zero
+		end
+
+		E.Frames(1)
+	end
+
+	return E
+end
