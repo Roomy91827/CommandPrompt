@@ -1,0 +1,2718 @@
+local CommandPromptGUI = script.Parent
+	local TweenService = game:GetService("TweenService")
+	local RunService = game:GetService("RunService")
+	local MainFrame = CommandPromptGUI:WaitForChild("MainFrame")
+	local UIFrame = MainFrame:WaitForChild("UIFrame")
+	local MobileButtonsFrame = CommandPromptGUI:WaitForChild("MobileButtonsFrame")
+	local ReopenButton = MobileButtonsFrame:WaitForChild("ReopenButton")
+	local FeedScrollingFrame = UIFrame:WaitForChild("FeedScrollingFrame")
+	local MessageTemplate = FeedScrollingFrame:WaitForChild("MessageTemplate")
+	local CommandFrame = FeedScrollingFrame:WaitForChild("CommandFrame")
+	local InputTextbox = CommandFrame:WaitForChild("InputTextbox")
+	local Logs = 0
+	local WindowSize = UDim2.new(0.6, 0, 0.6, 0)
+    local PreviousSize = WindowSize
+	local ActiveTween = nil
+	local Closing = false
+	local OpenPosition = nil
+
+	-- Auto-scroll: keep the prompt row visible. We stick to the bottom after new output,
+	-- unless the player scrolled up on purpose.
+	local StickToBottom = true
+	local LastAutoScroll = 0
+
+	local function ScrollToBottom()
+		LastAutoScroll = os.clock()
+
+		FeedScrollingFrame.CanvasPosition = Vector2.new(
+			0,
+			math.max(
+				0,
+				FeedScrollingFrame.AbsoluteCanvasSize.Y
+				- FeedScrollingFrame.AbsoluteWindowSize.Y
+			)
+		)
+	end
+
+	-- The canvas resizes a frame after a message is added, so follow it when it does
+	FeedScrollingFrame:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(function()
+		if StickToBottom then
+			ScrollToBottom()
+		end
+	end)
+
+	-- If the player scrolls away from the bottom, stop following; scrolling back down resumes it
+	FeedScrollingFrame:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		if os.clock() - LastAutoScroll < 0.15 then
+			return
+		end
+
+		local DistanceFromBottom = FeedScrollingFrame.AbsoluteCanvasSize.Y
+			- FeedScrollingFrame.AbsoluteWindowSize.Y
+			- FeedScrollingFrame.CanvasPosition.Y
+
+		StickToBottom = DistanceFromBottom <= 8
+	end)
+
+	local function FocusCommandPrompt()
+
+		InputTextbox:CaptureFocus()
+
+		StickToBottom = true
+		task.defer(ScrollToBottom)
+
+	end
+
+	local function TweenGUIOpen()
+
+		if ActiveTween then
+			ActiveTween:Cancel()
+			ActiveTween = nil
+		end
+
+		if OpenPosition then
+			MainFrame.Position = OpenPosition
+			OpenPosition = nil
+		end
+
+		Closing = false
+		MainFrame.Visible = true
+
+		local TweenInfo1 = TweenInfo.new(
+			0.6,
+			Enum.EasingStyle.Quint,
+			Enum.EasingDirection.Out
+		)
+
+	    local Tween = TweenService:Create(MainFrame, TweenInfo1, {
+		    Size = PreviousSize
+	    })
+
+		ActiveTween = Tween
+
+		Tween.Completed:Connect(function()
+			if ActiveTween == Tween then
+				ActiveTween = nil
+			end
+		end)
+
+		Tween:Play()
+
+		if ReopenButton.Visible then
+			ReopenButton.Visible = false
+		end
+
+		if AutoFocusPrompt ~= false then
+			FocusCommandPrompt()
+		else
+			StickToBottom = true
+			task.defer(ScrollToBottom)
+		end
+
+	end
+
+	local function CheckDuplication(Parent, CVersion)
+
+		for _, InstanceA in ipairs(Parent:GetChildren()) do
+			if InstanceA.Name == "PowerShell"
+				and InstanceA ~= CommandPromptGUI then
+
+				local VersionAttribute = InstanceA:GetAttribute("Version")
+
+				if typeof(VersionAttribute) == "number"
+					and VersionAttribute >= CVersion then
+
+					CommandPromptGUI:Destroy()
+
+					warn("New version "..VersionAttribute.." of CommandPrompt is already running.")
+
+					return true
+				else
+					InstanceA:Destroy()
+
+					warn("Old version "..tostring(VersionAttribute).." of CommandPrompt was removed.")
+				end
+			end
+		end
+
+		return false
+	end
+
+	local function GetExecutionType()
+		if RunService:IsStudio() then
+			return "Studio"
+		end
+
+		if type(identifyexecutor) == "function"
+			or type(getgenv) == "function"
+			or type(writefile) == "function"
+			or type(readfile) == "function" then
+			return "Executor"
+		end
+
+		return "LocalScript"
+	end
+
+	-- Sounds (PowerShell > Sounds). Modules.SettingsUI sets each sound's Volume to its base volume times the chosen
+	-- percentage, so 0% is muted. Sounds never overlap: one triggered while another plays waits for it, and a sound
+	-- that is already playing or waiting is not queued again (a burst of errors makes one beep).
+	-- Global like SendOutput: the script is near the local limit.
+	SoundPlayer = {
+		Folder = CommandPromptGUI:FindFirstChild("Sounds"),
+		BusyUntil = 0,
+		Queued = {},
+		Muted = 0,      -- above 0 nothing plays (automated tests)
+		Quiet = setmetatable({}, { __mode = "k" }), -- threads that make no sound (loop and repeat runs)
+		Ready = false,  -- false until startup has finished; before that only messages that name a Sound play one
+		MaxWait = 4,    -- a sound that would have to wait longer than this is dropped
+		Run = 0,        -- counts typed/auto commands; each sound plays at most once per run (a long list of info lines = one sound)
+		Seen = {},
+	}
+
+	if SoundPlayer.Folder then
+		task.spawn(function()
+			pcall(function()
+				game:GetService("ContentProvider"):PreloadAsync(SoundPlayer.Folder:GetChildren())
+			end)
+		end)
+	end
+
+	function SoundPlayer.Play(Name)
+
+		local Sound = SoundPlayer.Folder and SoundPlayer.Folder:FindFirstChild(Name)
+
+		if not (Sound and Sound:IsA("Sound")) or SoundPlayer.Muted > 0 or SoundPlayer.Quiet[coroutine.running()] or Sound.Volume <= 0 then
+			return
+		end
+
+		local Now = os.clock()
+		local Length = (Sound.IsLoaded and Sound.TimeLength > 0) and Sound.TimeLength or 0.6
+		local Last = SoundPlayer.Queued[Name]
+
+		-- This sound is already waiting or playing
+		if Last and Now < Last + Length then
+			return
+		end
+
+		local Start = math.max(Now, SoundPlayer.BusyUntil)
+
+		if Start - Now > SoundPlayer.MaxWait then
+			return
+		end
+
+		-- Once per command run (the run counter resets after a few seconds so UI messages can repeat)
+		local Seen = SoundPlayer.Seen[Name]
+
+		if Seen and Seen.Run == SoundPlayer.Run and Now - Seen.Time < 6 then
+			return
+		end
+
+		SoundPlayer.Seen[Name] = { Run = SoundPlayer.Run, Time = Now }
+		SoundPlayer.BusyUntil = Start + Length
+		SoundPlayer.Queued[Name] = Start
+
+		local function Go()
+			if SoundPlayer.Muted == 0 and Sound.Parent then
+				Sound.TimePosition = 0
+				Sound:Play()
+			end
+		end
+
+		if Start <= Now then
+			Go()
+		else
+			task.delay(Start - Now, Go)
+		end
+
+	end
+
+	function SendOutput(MessageData)
+
+		InputTextbox.TextEditable = false
+
+		local MessageType = MessageData.Type or "Info"
+		local MessageText = tostring(MessageData.Text or "")
+
+		Logs += 1
+
+		local NewMessageFrame = MessageTemplate:Clone()
+		NewMessageFrame.Name = "Message" .. Logs
+		NewMessageFrame.LayoutOrder = Logs
+		NewMessageFrame.Visible = true
+		NewMessageFrame.Parent = FeedScrollingFrame
+
+		-- OutputHook (set by Modules.SettingsUI) lets settings such as Timestamps rewrite what is shown
+		NewMessageFrame.Text = OutputHook and OutputHook(MessageText) or MessageText
+
+		-- Sound: Sound = "Name" plays that sound from PowerShell > Sounds, Sound = false stays silent. With no Sound,
+		-- Error plays ErrorSound, Success plays SuccessSound and plain info plays NotificationSound, but only once
+		-- startup has finished (the startup messages stay quiet). CriticalError is for failures that aren't the
+		-- player's fault: set Sound = "CriticalError", or return Util.FailCritical from a command.
+		local SoundName = MessageData.Sound
+
+		if SoundName == nil and SoundPlayer.Ready then
+			if MessageType == "Error" then
+				SoundName = "ErrorSound"
+			elseif MessageType == "Success" then
+				SoundName = "SuccessSound"
+			elseif MessageType == "Info" then
+				SoundName = "NotificationSound"
+			end
+		end
+
+		if SoundName then
+			SoundPlayer.Play(SoundName)
+		end
+
+		if MessageType == "Error" then
+			NewMessageFrame.TextColor3 = Color3.fromRGB(200, 65, 65)
+			if PrintToOutput ~= false then warn("CommandPrompt: " .. MessageText) end
+
+		elseif MessageType == "Success" then
+			NewMessageFrame.TextColor3 = Color3.fromRGB(100, 200, 100)
+			print("CommandPrompt: " .. MessageText)
+
+		elseif typeof(MessageType) == "Color3" then
+			NewMessageFrame.TextColor3 = MessageType
+			print("CommandPrompt: " .. MessageText)
+
+		else
+			NewMessageFrame.TextColor3 = Color3.fromRGB(220, 220, 220)
+			print("CommandPrompt: " .. MessageText)
+		end
+
+		-- Put the prompt row below the new message first, then follow the canvas once it resizes
+		-- (+2, not +1: the suggestion chips sit in the slot between the last message and the prompt row)
+		CommandFrame.LayoutOrder = Logs + 2
+		StickToBottom = true
+		task.defer(ScrollToBottom)
+
+		local BDelay = math.random(1, 10) / 100
+
+		task.wait(BDelay)
+
+		InputTextbox.TextEditable = true
+
+	end
+
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
+	end
+
+	RunService.RenderStepped:Wait()
+	RunService.RenderStepped:Wait()
+
+	TweenGUIOpen()
+
+	local Players = game:GetService("Players")
+	local UserInputService = game:GetService("UserInputService")
+	local Lighting = game:GetService("Lighting")
+	local ContextActionService = game:GetService("ContextActionService")
+	local MarketplaceService = game:GetService("MarketplaceService")
+	local TeleportService = game:GetService("TeleportService")
+	local HttpService = game:GetService("HttpService")
+	local Lighting = game:GetService("Lighting")
+	local UserService = game:GetService("UserService")
+	local CoreGui = game:WaitForChild("CoreGui", 5)
+	local VirtualUser = game:GetService("VirtualUser")
+	local Workspace = game:GetService("Workspace")
+	local StatsA = game:GetService("Stats")
+
+	local CVersion = 7.3
+	local CExecutor = "Unknown Executor/Client Script"
+	local Platform = "Unknown"
+	local LatestVersion = "Unknown"
+	local VersionFile = "https://raw.githubusercontent.com/Roomy91827/CommandPrompt/refs/heads/main/Version"
+	CommandPromptGUI:SetAttribute("Version", CVersion)
+
+	local PlatformNames = {
+		[Enum.Platform.Windows] = "Windows",
+		[Enum.Platform.OSX] = "macOS",
+		[Enum.Platform.IOS] = "iOS",
+		[Enum.Platform.Android] = "Android",
+		[Enum.Platform.UWP] = "UWP",
+		[Enum.Platform.XBoxOne] = "Xbox",
+		[Enum.Platform.PS4] = "PlayStation 4",
+		[Enum.Platform.PS5] = "PlayStation 5",
+		[Enum.Platform.None] = "Unknown"
+	}
+
+	local ExecutionType = GetExecutionType()
+
+	if ExecutionType == "Executor" then
+
+		if CheckDuplication(CoreGui, CVersion) then
+			return
+		end
+
+		Platform = PlatformNames[UserInputService:GetPlatform()] or "Unknown"
+		LatestVersion = game:HttpGet(VersionFile)
+
+		if type(identifyexecutor) == "function" then
+			local Success, Result = pcall(identifyexecutor)
+
+			if Success and Result then
+				CExecutor = Result
+			else
+				CExecutor = "Unknown Executor"
+			end
+		else
+			CExecutor = "Unknown Executor"
+
+			SendOutput({
+				Type = "Error",
+				Text = "Couldn't get executor name."
+			})
+		end
+
+	elseif ExecutionType == "Studio" then
+
+		local Player = Players.LocalPlayer
+		local PlayerGui = Player:WaitForChild("PlayerGui")
+
+		if CheckDuplication(PlayerGui, CVersion) then
+			return
+		end
+
+		CExecutor = "Roblox Studio"
+
+		SendOutput({
+			Type = "Error",
+			Text = "You are using Roblox Studio to run CommandPrompt, commands are limited."
+		})
+
+		local PlatformScores = {
+			[Enum.Platform.Windows] = 0,
+			[Enum.Platform.OSX] = 0,
+			[Enum.Platform.IOS] = 0,
+			[Enum.Platform.Android] = 0,
+			[Enum.Platform.UWP] = 0,
+			[Enum.Platform.XBoxOne] = 0,
+			[Enum.Platform.PS4] = 0,
+			[Enum.Platform.PS5] = 0,
+		}
+
+		if UserInputService.KeyboardEnabled then
+			PlatformScores[Enum.Platform.Windows] += 2
+			PlatformScores[Enum.Platform.OSX] += 2
+			PlatformScores[Enum.Platform.UWP] += 2
+		end
+
+		if UserInputService.MouseEnabled then
+			PlatformScores[Enum.Platform.Windows] += 2
+			PlatformScores[Enum.Platform.OSX] += 2
+			PlatformScores[Enum.Platform.UWP] += 2
+		end
+
+		if UserInputService.TouchEnabled then
+			PlatformScores[Enum.Platform.Android] += 2
+			PlatformScores[Enum.Platform.IOS] += 2
+		end
+
+		if UserInputService.GamepadEnabled then
+			PlatformScores[Enum.Platform.XBoxOne] += 2
+			PlatformScores[Enum.Platform.PS4] += 2
+			PlatformScores[Enum.Platform.PS5] += 2
+		end
+
+		local HighestScore = -1
+		local BestPlatforms = {}
+
+		for PlatformEnum, Score in pairs(PlatformScores) do
+			if Score > HighestScore then
+				HighestScore = Score
+				table.clear(BestPlatforms)
+				table.insert(BestPlatforms, PlatformNames[PlatformEnum])
+
+			elseif Score == HighestScore then
+				table.insert(BestPlatforms, PlatformNames[PlatformEnum])
+			end
+		end
+
+		table.sort(BestPlatforms)
+
+		Platform = table.concat(BestPlatforms, "/")
+
+	else
+
+		local Player = Players.LocalPlayer
+		local PlayerGui = Player:WaitForChild("PlayerGui")
+		if CheckDuplication(PlayerGui, CVersion) then
+			return
+		end
+
+		CExecutor = "Roblox Client"
+
+		local PlatformScores = {
+			[Enum.Platform.Windows] = 0,
+			[Enum.Platform.OSX] = 0,
+			[Enum.Platform.IOS] = 0,
+			[Enum.Platform.Android] = 0,
+			[Enum.Platform.UWP] = 0,
+			[Enum.Platform.XBoxOne] = 0,
+			[Enum.Platform.PS4] = 0,
+			[Enum.Platform.PS5] = 0,
+		}
+
+		if UserInputService.KeyboardEnabled then
+			PlatformScores[Enum.Platform.Windows] += 2
+			PlatformScores[Enum.Platform.OSX] += 2
+			PlatformScores[Enum.Platform.UWP] += 2
+		end
+
+		if UserInputService.MouseEnabled then
+			PlatformScores[Enum.Platform.Windows] += 2
+			PlatformScores[Enum.Platform.OSX] += 2
+			PlatformScores[Enum.Platform.UWP] += 2
+		end
+
+		if UserInputService.TouchEnabled then
+			PlatformScores[Enum.Platform.Android] += 2
+			PlatformScores[Enum.Platform.IOS] += 2
+		end
+
+		if UserInputService.GamepadEnabled then
+			PlatformScores[Enum.Platform.XBoxOne] += 2
+			PlatformScores[Enum.Platform.PS4] += 2
+			PlatformScores[Enum.Platform.PS5] += 2
+		end
+
+		local HighestScore = -1
+		local BestPlatforms = {}
+
+		for PlatformEnum, Score in pairs(PlatformScores) do
+			if Score > HighestScore then
+				HighestScore = Score
+				table.clear(BestPlatforms)
+				table.insert(BestPlatforms, PlatformNames[PlatformEnum])
+
+			elseif Score == HighestScore then
+				table.insert(BestPlatforms, PlatformNames[PlatformEnum])
+			end
+		end
+
+		table.sort(BestPlatforms)
+
+		Platform = table.concat(BestPlatforms, "/")
+
+		SendOutput({
+			Type = "Error",
+			Text = "Running as a regular Roblox LocalScript. Executor-specific commands are unavailable."
+		})
+
+	end
+
+	SendOutput({
+		Type = "Success",
+		Text = "Environment detected: " .. ExecutionType .. " (" .. CExecutor .. ", " .. Platform .. "). Instance check passed."
+	})
+
+	-- Which Modules.* loaded, so the startup messages report what actually happened.
+	-- Global (like SettingsStore): this script is close to the local-variable limit.
+	ModuleStatus = {
+		Expected = {"Settings", "Keybinds", "CommandUtil", "Aliases", "Autocomplete", "Autoexec", "SettingsUI", "WindowManager"},
+		Loaded = {},
+		FailedCommands = {},
+	}
+
+	function RecordModule(Name)
+		table.insert(ModuleStatus.Loaded, Name)
+	end
+
+	-- Settings store (Modules.Settings): every setting is one file in CommandPrompt/Settings.
+	-- Global, not a local, because this script is close to the local-variable limit.
+	do
+		local StoreSuccess, StoreResult = pcall(function()
+			local Store = require(CommandPromptGUI:WaitForChild("Modules"):WaitForChild("Settings"))
+
+			return Store.Init({
+				ExecutionType = ExecutionType,
+				HttpService = HttpService,
+			})
+		end)
+
+		if StoreSuccess then
+			SettingsStore = StoreResult
+			RecordModule("Settings")
+		else
+			-- Fallback so nothing errors: nothing is saved and every setting uses its default
+			SettingsStore = {
+				Get = function(_, Default) return Default end,
+				Set = function() end,
+				Delete = function() end,
+				Has = function() return false end,
+			}
+
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Failed to load Modules.Settings, settings will not be saved:\n" .. tostring(StoreResult)
+			})
+		end
+	end
+
+	local Player = Players.LocalPlayer
+
+	-- Keybinds (Modules.Keybinds): every rebindable key lives there, so two actions can never share one.
+	-- Global like SettingsStore: this script is close to the local-variable limit.
+	do
+		local KeybindsSuccess, KeybindsResult = pcall(function()
+			return require(CommandPromptGUI:WaitForChild("Modules"):WaitForChild("Keybinds", 10)).Init(SettingsStore)
+		end)
+
+		if KeybindsSuccess then
+			Keybinds = KeybindsResult
+			RecordModule("Keybinds")
+		else
+			-- Fallback so nothing errors: the default keys work, but nothing can be rebound
+			local FallbackKeys = {
+				Reopen = Enum.KeyCode.RightAlt,
+				Focus = Enum.KeyCode.F6,
+				VTeleport = Enum.KeyCode.V,
+				RightClickTP = Enum.UserInputType.MouseButton2,
+				AcceptSuggestion = Enum.KeyCode.Tab,
+				AcceptSuggestionAlt = Enum.KeyCode.Right,
+				NextSuggestion = Enum.KeyCode.Down,
+				PrevSuggestion = Enum.KeyCode.Up,
+			}
+
+			local FallbackPad = {
+				Reopen = Enum.KeyCode.DPadUp,
+				Focus = Enum.KeyCode.ButtonX,
+				VTeleport = Enum.KeyCode.ButtonL3,
+				RightClickTP = Enum.KeyCode.ButtonL2,
+				AcceptSuggestion = Enum.KeyCode.ButtonR1,
+				NextSuggestion = Enum.KeyCode.ButtonL1,
+			}
+
+			Keybinds = {
+				Matches = function(Id, Input)
+					if typeof(Input) ~= "Instance" then
+						return false
+					end
+
+					local Code = Input.KeyCode
+
+					if Code ~= Enum.KeyCode.Unknown then
+						return Code == FallbackKeys[Id] or Code == FallbackPad[Id]
+					end
+
+					return FallbackKeys[Id] == Input.UserInputType
+				end,
+				Get = function(Id, Scheme)
+					if Scheme == "Pad" then
+						return FallbackPad[Id]
+					end
+
+					return FallbackKeys[Id]
+				end,
+				KeyName = function(Key) return Key and Key.Name or "None" end,
+				IsDefault = function() return true end,
+				GetActions = function() return {} end,
+				Set = function() return false, "Keybinds failed to load." end,
+				ResetAll = function() end,
+				SetCapturing = function() end,
+				OnChanged = function() return function() end end,
+			}
+
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Failed to load Modules.Keybinds, keys cannot be changed:\n" .. tostring(KeybindsResult)
+			})
+		end
+	end
+
+	local TabFrame = UIFrame:WaitForChild("TabFrame")
+	local TogglesFrame = UIFrame:WaitForChild("TogglesFrame")
+	local ButtonsFrame = TabFrame:WaitForChild("ButtonsFrame")
+	local DropdownsFrame = CommandFrame:WaitForChild("DropdownsFrame")
+	local SettingsFrame = CommandPromptGUI:WaitForChild("SettingsFrame")
+	local BuilderModeFrame = SettingsFrame:WaitForChild("SettingsScroll"):WaitForChild("BuilderModeFrame")
+	local BuilderToggleFrame = BuilderModeFrame:WaitForChild("ToggleFrame")
+	local TitleFrame = SettingsFrame:WaitForChild("TitleFrame")
+	local FirstFrame = CommandPromptGUI:WaitForChild("FirstFrame")
+	local FOptionsFrame = FirstFrame:WaitForChild("OptionsFrame")
+	local ResizeHandles = MainFrame:WaitForChild("ResizeHandles")
+
+	local FullScreenButton = ButtonsFrame:WaitForChild("FullScreenButton")
+	local CloseButton = ButtonsFrame:WaitForChild("CloseButton")
+	local HideButton = ButtonsFrame:WaitForChild("HideButton")
+	local SettingsButton = TogglesFrame:WaitForChild("SettingsButton")
+	local SendButton = DropdownsFrame:WaitForChild("SendButton")
+	local ParamButtonTemplate = DropdownsFrame:WaitForChild("ParamButtonTemplate")
+
+	local VTeleportButton = MobileButtonsFrame:WaitForChild("VTeleportButton")
+	local RCTPButton = MobileButtonsFrame:WaitForChild("RCTPButton")
+	local DToggleButton = BuilderToggleFrame:WaitForChild("ToggleButton")
+	local SCloseButton = TitleFrame:WaitForChild("CloseButton")
+	local SNoButton = FOptionsFrame:WaitForChild("NoButton")
+	local SYesButton = FOptionsFrame:WaitForChild("YesButton")
+
+	local ReferenceLabel = CommandFrame:WaitForChild("ReferenceLabel")
+
+	local placeId = game.PlaceId
+	local placeInfo = MarketplaceService:GetProductInfoAsync(placeId)
+	local GameName = placeInfo.Name
+
+	local RawFile = "https://raw.githubusercontent.com/Roomy91827/CommandPrompt/refs/heads/main/Loader"
+
+	local FileName = "CommandPrompt.lua"
+
+	local LastCommandInfo = {}
+	local DropdownMode = false
+	local SelectedCommand = ""
+
+	local Top = ResizeHandles:WaitForChild("Top")
+	local Bottom = ResizeHandles:WaitForChild("Bottom")
+	local BottomLeft = ResizeHandles:WaitForChild("BottomLeft")
+	local BottomRight = ResizeHandles:WaitForChild("BottomRight")
+	local Left = ResizeHandles:WaitForChild("Left")
+	local Right = ResizeHandles:WaitForChild("Right")
+	local TopLeft = ResizeHandles:WaitForChild("TopLeft")
+	local TopRight = ResizeHandles:WaitForChild("TopRight")
+
+	local CanDrag = true
+	local Dragging = false
+	local DragInput
+	local DragStart
+	local StartPosition
+	local DragHandle = TabFrame
+	local IsFullscreen = false
+	local OriginalSize = MainFrame.Size
+	local OriginalPosition = MainFrame.Position
+	local OriginalAnchorPoint = MainFrame.AnchorPoint
+
+	local Mobile = {
+		"iOS",
+		"Android",
+	}
+
+	local PC = {
+		"Windows",
+		"macOS",
+		"UWP",
+	}
+
+	local Console = {
+		"Xbox",
+		"PlayStation 4",
+		"PlayStation 5",
+	}
+
+	SendOutput({
+		Type = "Success",
+		Text = "Linked all UI elements and fetched game info for " .. GameName .. " (PlaceId " .. placeId .. ")."
+	})
+
+	local function SaveScript()
+
+		if not RunService:IsStudio() then
+			local Source = game:HttpGet(RawFile)
+			writefile(FileName, Source)
+		end
+	end
+
+	local function QueueReexecute()
+		if not RunService:IsStudio() then
+			if type(queue_on_teleport) == "function" then
+				queue_on_teleport([[
+	            if isfile("CommandPrompt.lua") then
+	                loadstring(readfile("CommandPrompt.lua"))()
+	            end
+	        ]])
+			end
+		end
+	end
+
+	local function IsPlatformInGroup(PlatformString, Group)
+
+		local Platforms = string.split(string.lower(PlatformString), "/")
+
+		for _, Platform in ipairs(Platforms) do
+
+			for _, GroupPlatform in ipairs(Group) do
+
+				if Platform == string.lower(GroupPlatform) then
+					return true
+				end
+
+			end
+
+		end
+
+		return false
+
+	end
+
+	if ExecutionType == "Executor" then
+		local SaveOk, SaveError = pcall(SaveScript)
+		local QueueOk, QueueError = pcall(QueueReexecute)
+
+		-- Check the real result instead of assuming it: the file must exist on disk and the executor must support queue_on_teleport
+		local FileSaved = false
+
+		if SaveOk and type(isfile) == "function" then
+			local CheckOk, Exists = pcall(isfile, FileName)
+			FileSaved = CheckOk and Exists == true
+		end
+
+		local CanQueue = QueueOk and type(queue_on_teleport) == "function"
+
+		if FileSaved and CanQueue then
+			SendOutput({
+				Type = "Success",
+				Text = "Saved " .. FileName .. " and queued it to run again after teleport."
+			})
+		elseif FileSaved then
+			SendOutput({
+				Type = "Error",
+				Text = "Saved " .. FileName .. ", but it will not run again after teleport: "
+					.. (QueueOk and "this executor has no queue_on_teleport." or tostring(QueueError))
+			})
+		else
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Could not save " .. FileName .. " ("
+					.. tostring(SaveOk and "the file was not found after writing" or SaveError)
+					.. "), so it will not run again after teleport."
+			})
+		end
+	end
+
+	MessageTemplate.Visible = false
+	CommandFrame.Visible = true
+
+	local DragAction = "CommandPrompt_BlockCamera"
+
+	local function BlockCameraInput()
+		ContextActionService:BindActionAtPriority(
+			DragAction,
+			function()
+				return Enum.ContextActionResult.Sink
+			end,
+			false,
+			Enum.ContextActionPriority.High.Value + 1,
+			Enum.UserInputType.MouseMovement,
+			Enum.UserInputType.Touch
+		)
+	end
+
+	local function GetAvailableValues(Argument)
+
+		local Values = {}
+
+		if Argument.Type == "Player" then
+
+			for _, Player in ipairs(Players:GetPlayers()) do
+				table.insert(Values, Player.Name)
+			end
+
+		elseif Argument.Type == "Boolean" then
+
+			Values = {"true", "false"}
+
+		elseif Argument.Type == "String" then
+
+			Values = Argument.Values or {}
+
+		elseif Argument.Type == "Number" then
+
+			Values = Argument.Values or {}
+
+		end
+
+		return Values
+
+	end
+
+	local function UnblockCameraInput()
+		ContextActionService:UnbindAction(DragAction)
+	end
+
+	ReferenceLabel.Text = "game.Players."..Player.Name..":"
+
+	-- Percentage-based text sizing: text height is a fraction of the window height,
+	-- and the prompt label width is a fraction of the row, so nothing overlaps.
+	local TextPercent = 0.034
+	local MinTextSize, MaxTextSize = 10, 32
+
+	local function ApplyTextScale()
+		local WindowHeight = UIFrame.AbsoluteSize.Y
+		if WindowHeight <= 0 then
+			return
+		end
+
+		local Size = math.clamp(math.floor(WindowHeight * TextPercent * (TextScaleMultiplier or 1) + 0.5), MinTextSize, MaxTextSize)
+
+		MessageTemplate.TextSize = Size
+		InputTextbox.TextSize = Size
+		ReferenceLabel.TextSize = Size
+
+		for _, Child in ipairs(FeedScrollingFrame:GetChildren()) do
+			if Child:IsA("TextBox") and Child ~= ReferenceLabel then
+				Child.TextSize = Size
+			end
+		end
+
+		CommandFrame.Size = UDim2.new(1, 0, 0, math.ceil(Size * 1.35))
+
+		-- Computed synchronously from pixels (Inconsolata is 0.5em wide) so the row never lags behind the window while resizing
+		local RowWidth = math.max(FeedScrollingFrame.AbsoluteWindowSize.X * (1 - 0.024), 1)
+		local LabelPixels = #ReferenceLabel.Text * Size * 0.5 + Size * 0.6
+		local LabelScale = math.clamp(LabelPixels / RowWidth, 0.05, 0.6)
+		local BuilderActive = DropdownsFrame.Visible
+
+		ReferenceLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+		if BuilderActive then
+			-- Builder mode: dropdown row is anchored to the right edge at a fixed percentage,
+			-- so it never slides around when the window is scaled down.
+			ReferenceLabel.Size = UDim2.new(0.3, 0, 1, 0)
+
+			DropdownsFrame.AnchorPoint = Vector2.new(1, 0)
+			DropdownsFrame.Position = UDim2.new(1, 0, 0, 0)
+			DropdownsFrame.Size = UDim2.new(0.7, 0, 1, 0)
+		else
+			ReferenceLabel.Size = UDim2.new(LabelScale, 0, 1, 0)
+			InputTextbox.Position = UDim2.new(LabelScale, 0, 0, 0)
+			InputTextbox.Size = UDim2.new(1 - LabelScale, 0, 1, 0)
+
+			DropdownsFrame.AnchorPoint = Vector2.new(0, 0)
+			DropdownsFrame.Position = UDim2.new(LabelScale, 0, 0, 0)
+			DropdownsFrame.Size = UDim2.new(1 - LabelScale, 0, 1, 0)
+		end
+	end
+
+	DropdownsFrame:GetPropertyChangedSignal("Visible"):Connect(ApplyTextScale)
+
+	-- Text Size setting (Modules.SettingsUI): multiplies the percentage-based text size
+	SetTextScale = function(Multiplier)
+		TextScaleMultiplier = Multiplier
+		ApplyTextScale()
+	end
+
+	UIFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(ApplyTextScale)
+	ReferenceLabel:GetPropertyChangedSignal("Text"):Connect(ApplyTextScale)
+	FeedScrollingFrame.ChildAdded:Connect(function(Child)
+		if Child:IsA("TextBox") then
+			Child.TextSize = MessageTemplate.TextSize
+		end
+	end)
+	ApplyTextScale()
+
+	local function TweenGUIClose()
+
+		if Closing then
+			return false
+		end
+
+		if ActiveTween then
+			ActiveTween:Cancel()
+			ActiveTween = nil
+		end
+
+		Closing = true
+		OpenPosition = MainFrame.Position
+
+		local GoalPosition = UDim2.new(
+			0.5,
+			0,
+			1,
+			0
+		)
+
+		local TweenInfo1 = TweenInfo.new(
+			0.4,
+			Enum.EasingStyle.Quint,
+			Enum.EasingDirection.Out
+		)
+		
+	    if MainFrame.Size.X.Scale > 0 and MainFrame.Size.Y.Scale > 0 then
+		    PreviousSize = MainFrame.Size
+	    end
+
+		local Tween = TweenService:Create(MainFrame, TweenInfo1, {
+			Position = GoalPosition,
+			Size = UDim2.new(0, 0, 0, 0)
+		})
+
+		ActiveTween = Tween
+
+		Tween:Play()
+
+		Tween.Completed:Wait()
+		
+		if ActiveTween ~= Tween then
+			return false
+		end
+
+		ActiveTween = nil
+		Closing = false
+
+		MainFrame.Visible = false
+		MainFrame.Position = OpenPosition
+		OpenPosition = nil
+
+		InputTextbox:ReleaseFocus()
+
+		if UserInputService.KeyboardEnabled then
+			ReopenButton.Visible = false
+		else
+			ReopenButton.Visible = true
+		end
+
+		return true
+
+	end
+
+	SelectCommand = function(CommandName)
+
+		SelectedCommand = CommandName
+
+		for _, Button in ipairs(DropdownsFrame:GetChildren()) do
+
+			local ParamNumber = Button:GetAttribute("ParamNumber")
+
+			if ParamNumber == nil or ParamNumber == 0 then
+				continue
+			end
+
+			Button:Destroy()
+
+		end
+
+		local Command = CommandData[CommandName]
+		if not Command then return end
+
+		for Index, Argument in ipairs(Command.Args or {}) do
+
+			local NewButton = ParamButtonTemplate:Clone()
+
+			NewButton.Name = tostring(Index)
+			NewButton.Text = Argument.Name
+			NewButton.LayoutOrder = Index
+
+			NewButton:SetAttribute("ParamNumber", Index)
+			NewButton:SetAttribute("ArgumentType", Argument.Type)
+
+			NewButton.Visible = true
+			NewButton.Parent = DropdownsFrame
+
+			local ScrollingFrame = NewButton:WaitForChild("ScrollingFrame")
+			local Textbox = NewButton:WaitForChild("TextBox")
+
+			ScrollingFrame.Visible = false
+			Textbox.Visible = false
+
+			local Values = GetAvailableValues(Argument)
+
+			NewButton.MouseButton1Click:Connect(function()
+				OpenDropdown(NewButton, Values)
+			end)
+
+		end
+
+	end
+
+	OpenDropdown = function(Button, Options)
+
+		local ScrollingFrame = Button:FindFirstChild("ScrollingFrame")
+		local Textbox = Button:FindFirstChild("TextBox")
+		if not (ScrollingFrame and Textbox) then return end
+
+		local OptionTemplate = ScrollingFrame:FindFirstChild("OptionButton")
+		if not OptionTemplate then return end
+
+		local ArgType = Button:GetAttribute("ArgumentType")
+
+		for _, OtherButton in ipairs(DropdownsFrame:GetChildren()) do
+
+			local OtherScrollingFrame = OtherButton:FindFirstChild("ScrollingFrame")
+			local OtherTextbox = OtherButton:FindFirstChild("TextBox")
+
+			if OtherButton == Button then continue end
+
+			if OtherScrollingFrame then
+				OtherScrollingFrame.Visible = false
+			end
+
+			if OtherTextbox then
+				OtherTextbox.Visible = false
+			end
+
+		end
+
+		for _, Child in ipairs(ScrollingFrame:GetChildren()) do
+
+			if Child:IsA("TextButton") and Child ~= OptionTemplate then
+				Child:Destroy()
+			end
+
+		end
+
+		Textbox.Text = ""
+		OptionTemplate.Visible = false
+
+		if ArgType == "String" or ArgType == "Number" then
+
+			ScrollingFrame.Visible = false
+			Textbox.Visible = true
+			Button.TextTransparency = 1
+
+			Textbox.PlaceholderText = ArgType
+
+			if not Textbox:GetAttribute("Connected") then
+
+				Textbox:SetAttribute("Connected", true)
+
+				Textbox.FocusLost:Connect(function(EnterPressed)
+
+					if not EnterPressed then return end
+
+					local SelectedValue = Textbox.Text
+
+					Button:SetAttribute("Value", SelectedValue)
+					Button.Text = SelectedValue
+
+					Textbox.Visible = false
+					Textbox.Text = ""
+					Button.TextTransparency = 0
+
+				end)
+
+			end
+
+			return
+
+		else
+
+			ScrollingFrame.Visible = true
+			Textbox.Visible = false
+
+			for Index, Value in ipairs(Options or {}) do
+
+				local Option = OptionTemplate:Clone()
+
+				Option.Name = tostring(Value)
+				Option.Text = tostring(Value)
+				Option.LayoutOrder = Index
+				Option.Visible = true
+				Option.Parent = ScrollingFrame
+
+				Option.MouseButton1Click:Connect(function()
+
+					local SelectedValue = tostring(Value)
+
+					if ArgType == "Boolean" then
+						SelectedValue = string.lower(SelectedValue)
+					end
+
+					Button:SetAttribute("Value", SelectedValue)
+					Button.Text = SelectedValue
+
+					ScrollingFrame.Visible = false
+
+					if Button.Name == "0" then
+						SelectCommand(SelectedValue)
+					end
+
+				end)
+
+			end
+
+		end
+
+	end
+
+	local function ClearDropdownMode()
+
+		for _, Button in ipairs(DropdownsFrame:GetChildren()) do
+
+			local ParamNumber = Button:GetAttribute("ParamNumber")
+
+			if ParamNumber == nil then
+				continue
+			end
+
+			Button:Destroy()
+
+		end
+
+		SelectedCommand = nil
+
+		local NewButton = ParamButtonTemplate:Clone()
+
+		NewButton.Name = "0"
+		NewButton.Text = "Command"
+		NewButton.LayoutOrder = 0
+
+		NewButton:SetAttribute("ParamNumber", 0)
+
+		NewButton.Visible = true
+		NewButton.Parent = DropdownsFrame
+
+		NewButton.ScrollingFrame.Visible = false
+
+		local Commands = {}
+
+		for CommandName, Data in pairs(CommandData) do
+			if Data.Hidden then continue end
+			table.insert(Commands, CommandName)
+		end
+
+		table.sort(Commands)
+
+		NewButton.MouseButton1Click:Connect(function()
+			OpenDropdown(NewButton, Commands)
+		end)
+
+		SendButton.LayoutOrder = 1000
+
+	end
+
+	local function CloseWarning()
+
+		FirstFrame.Visible = false
+		TweenGUIOpen()
+
+	end
+
+	function ToggleDropdownMode()
+
+		DropdownMode = not DropdownMode
+
+		if DropdownMode then
+
+			DropdownsFrame.Visible = true
+			InputTextbox.Visible = false
+			InputTextbox.TextEditable = false
+			DToggleButton.Text = "On"
+			ClearDropdownMode()
+
+			SettingsStore.Set("BuilderMode", true)
+
+		else
+
+			DropdownsFrame.Visible = false
+			InputTextbox.Visible = true
+			InputTextbox.TextEditable = true
+			DToggleButton.Text = "Off"
+
+			SettingsStore.Set("BuilderMode", false)
+		end
+
+	end
+
+	SendButton.MouseButton1Click:Connect(function()
+
+		if not SelectedCommand then
+			SendOutput({
+				Type = "Error",
+				Text = "No command selected."
+			})
+			return end
+
+		local Command = CommandData[SelectedCommand]
+		if not Command then SendOutput({
+			Type = "Error",
+			Text = "No command selected."
+			}) return end
+
+
+		local Arguments = Command.Args or {}
+		local Params = {}
+
+		for _, Button in ipairs(DropdownsFrame:GetChildren()) do
+
+			local ParamNumber = Button:GetAttribute("ParamNumber")
+			local Value = Button:GetAttribute("Value")
+
+			local ScrollingFrame = Button:FindFirstChild("ScrollingFrame")
+			if ScrollingFrame then
+				ScrollingFrame.Visible = false
+			end
+
+			if ParamNumber == nil or ParamNumber == 0 then
+				continue
+			end
+
+			if Value ~= nil then
+				Params[ParamNumber] = tostring(Value)
+			end
+
+		end
+
+
+		for Index, Argument in ipairs(Arguments) do
+
+			if Params[Index] == nil then
+
+				SendOutput({
+					Type = "Error",
+					Text = "Missing parameter: " .. Argument.Name.." - Type: "..Argument.Type
+				})
+
+				return
+
+			end
+
+		end
+
+		local CommandString = SelectedCommand
+
+		for Index = 1, #Arguments do
+			CommandString ..= " " .. Params[Index]
+		end
+
+		ExecuteCommand(CommandString)
+
+	end)
+
+	local MinWidth = 400
+	local MinHeight = 400
+
+	local Resizing = false
+	local ResizeDirection
+	local ResizeInput
+	local ResizeStart
+	local ResizeStartSize
+	local ResizeStartPosition
+
+	local HoverAffectButtons = {HideButton,
+		FullScreenButton,
+		CloseButton, SendButton, SettingsButton, SCloseButton}
+
+	for _, Button in pairs(HoverAffectButtons) do
+
+		Button.MouseEnter:Connect(function()
+			Button.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+			Button.BackgroundTransparency = 0
+		end)
+
+		Button.MouseLeave:Connect(function()
+			Button.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+			Button.BackgroundTransparency = 1
+		end)
+
+	end
+
+	CloseButton.MouseButton1Click:Connect(function()
+
+		TweenGUIClose()
+		CommandPromptGUI:Destroy()
+
+		for CommandName, Command in pairs(CommandData) do
+
+			local Data = Command.Data
+			local StoredValues = Data.StoredValues
+
+			if Data.Disconnect and StoredValues.Enabled then
+				Data.Disconnect(StoredValues)
+			end
+		end
+
+		if ExecutionType == "Executor" then
+			if isfile(FileName) then
+				delfile(FileName)
+			end
+		end
+
+	end)
+
+	SYesButton.MouseButton1Click:Connect(function()
+
+		ToggleDropdownMode()
+		CloseWarning()
+
+	end)
+
+	SNoButton.MouseButton1Click:Connect(function()
+		CloseWarning()
+	end)
+
+	FullScreenButton.MouseButton1Click:Connect(function()
+
+		IsFullscreen = not IsFullscreen
+
+		if IsFullscreen then
+			OriginalSize = MainFrame.Size
+			OriginalPosition = MainFrame.Position
+			OriginalAnchorPoint = MainFrame.AnchorPoint
+			MainFrame.Size = UDim2.new(1, 0, 1, 0)
+			MainFrame.Position = UDim2.new(0, 0, 0, 0)
+			MainFrame.AnchorPoint = Vector2.new(0, 0)
+			CanDrag = false
+		else
+			MainFrame.Size = OriginalSize
+			MainFrame.Position = OriginalPosition
+			MainFrame.AnchorPoint = OriginalAnchorPoint
+			CanDrag = true
+		end
+
+	end)
+
+	SettingsButton.MouseButton1Click:Connect(function()
+		MainFrame.Visible = false
+		SettingsFrame.Visible = true
+	end)
+
+	SCloseButton.MouseButton1Click:Connect(function()
+		SettingsFrame.Visible = false
+		MainFrame.Visible = true
+	end)
+
+	InputTextbox.FocusLost:Connect(function(EnterPressed)
+
+		if not EnterPressed then
+			return
+		end
+
+		local Text = InputTextbox.Text
+
+		InputTextbox.Text = ""
+
+		ExecuteCommand(Text)
+	end)
+
+	HideButton.Activated:Connect(function()
+		if TweenGUIClose() then
+			IsFullscreen = false
+			CanDrag = true
+			ContextActionService:UnbindAction("OpenCommandTextbox")
+		end
+	end)
+
+	UserInputService.InputBegan:Connect(function(Input, GameProcessed)
+
+		-- Rebindable on Settings > Keybinds / Gamepad Keybinds (Modules.Keybinds), so no key is hard-coded here
+		-- Window is open (and not mid-close): only the focus bind does anything
+		if MainFrame.Visible and not Closing then
+			if not GameProcessed
+				and Keybinds.Matches("Focus", Input) then
+				FocusCommandPrompt()
+			end
+			return
+		end
+
+		-- Reopen key ignores GameProcessed on purpose: a focused textbox or a
+		-- game UI would otherwise swallow it, and it never types a character.
+		if Keybinds.Matches("Reopen", Input) then
+
+			-- Don't open over the settings page or the first-run warning
+			if SettingsFrame.Visible or FirstFrame.Visible then
+				return
+			end
+
+			TweenGUIOpen()
+
+		end
+	end)
+
+	ReopenButton.MouseButton1Click:Connect(function()
+
+		if MainFrame.Visible == false then
+			TweenGUIOpen()
+		end
+
+	end)
+
+	DToggleButton.MouseButton1Click:Connect(function()
+		ToggleDropdownMode()
+	end)
+
+	if ExecutionType == "Executor" then
+
+		if not SettingsStore.Get("TutorialCompleted", false) then
+
+			TweenGUIClose()
+			FirstFrame.Visible = true
+
+			SettingsStore.Set("TutorialCompleted", true)
+		end
+
+	end
+
+	SendOutput({
+		Type = "Success",
+		Text = "UI ready: window controls, open/close keybinds and prompt input are connected."
+	})
+
+	-- Commands live in the Commands folder: one ModuleScript per command.
+	-- Each module returns function(Ctx) -> command definition (see Modules.CommandUtil for shared helpers).
+	CommandData = {}
+
+	local CommandsFolder = CommandPromptGUI:WaitForChild("Commands", 10)
+	local ModulesFolder = CommandPromptGUI:WaitForChild("Modules", 10)
+
+	local CommandContext = {
+		-- Shared state (the same tables Client uses)
+		CommandData = CommandData,
+		LastCommandInfo = LastCommandInfo,
+		Keybinds = Keybinds,
+		Modules = ModulesFolder,
+		Settings = SettingsStore,
+
+		-- Gui
+		CommandPromptGUI = CommandPromptGUI,
+		FeedScrollingFrame = FeedScrollingFrame,
+		RCTPButton = RCTPButton,
+		VTeleportButton = VTeleportButton,
+
+		-- Client functions (ExecuteCommand is defined further down, so wrap it)
+		SendOutput = SendOutput,
+		PlaySound = function(Name)
+			SoundPlayer.Play(Name)
+		end,
+		-- SetSoundsMuted(true) silences every sound until SetSoundsMuted(false) (calls can stack)
+		SetSoundsMuted = function(Muted)
+			SoundPlayer.Muted = math.max(0, SoundPlayer.Muted + (Muted and 1 or -1))
+		end,
+		TweenGUIClose = TweenGUIClose,
+		ExecuteCommand = function(...)
+			return ExecuteCommand(...)
+		end,
+
+		-- Environment
+		Player = Player,
+		ExecutionType = ExecutionType,
+		Platform = Platform,
+		FileName = FileName,
+		GameName = GameName,
+		placeId = placeId,
+		Mobile = Mobile,
+		PC = PC,
+		Console = Console,
+
+		-- Services
+		Players = Players,
+		RunService = RunService,
+		UserInputService = UserInputService,
+		Lighting = Lighting,
+		MarketplaceService = MarketplaceService,
+		TeleportService = TeleportService,
+		HttpService = HttpService,
+		UserService = UserService,
+		VirtualUser = VirtualUser,
+		Workspace = Workspace,
+		StatsA = StatsA,
+	}
+
+	if not CommandsFolder or not ModulesFolder then
+		SendOutput({
+			Type = "Error",
+			Sound = "CriticalError",
+			Text = "Commands/Modules folder is missing, no commands were loaded."
+		})
+	else
+		local UtilSuccess, UtilBuilder = pcall(function()
+			return require(ModulesFolder:WaitForChild("CommandUtil", 10))
+		end)
+
+		if UtilSuccess and typeof(UtilBuilder) == "function" then
+			CommandContext.Util = UtilBuilder(CommandContext)
+			RecordModule("CommandUtil")
+		else
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Failed to load Modules.CommandUtil:\n" .. tostring(UtilBuilder)
+			})
+		end
+
+		local LoadedCount = 0
+
+		for _, CommandModule in ipairs(CommandsFolder:GetChildren()) do
+			if CommandModule:IsA("ModuleScript") then
+				local Success, Definition = pcall(function()
+					return require(CommandModule)(CommandContext)
+				end)
+
+				if Success and typeof(Definition) == "table" then
+					CommandData[CommandModule.Name] = Definition
+					LoadedCount += 1
+				else
+					SendOutput({
+						Type = "Error",
+						Sound = "CriticalError",
+						Text = "Failed to load command '" .. CommandModule.Name .. "':\n" .. tostring(Definition)
+					})
+				end
+			end
+		end
+
+		-- A command module counts as failed when it never made it into CommandData (its error was already printed above)
+		local FailedNames = {}
+
+		for _, CommandModule in ipairs(CommandsFolder:GetChildren()) do
+			if CommandModule:IsA("ModuleScript") and not CommandData[CommandModule.Name] then
+				table.insert(FailedNames, CommandModule.Name)
+			end
+		end
+
+		table.sort(FailedNames)
+		ModuleStatus.FailedCommands = FailedNames
+
+		if #FailedNames == 0 and LoadedCount > 0 then
+			SendOutput({
+				Type = "Success",
+				Text = "Loaded all " .. LoadedCount .. " command modules."
+			})
+		else
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Loaded " .. LoadedCount .. " of " .. (LoadedCount + #FailedNames) .. " command modules."
+					.. (#FailedNames > 0 and (" Failed: " .. table.concat(FailedNames, ", ") .. ".") or "")
+			})
+		end
+	end
+
+	-- Aliases: chaining with ; && || and aliases you define (Modules.Aliases).
+	-- Global like Autocomplete: the script is near the local limit.
+	Aliases = nil
+
+	do
+		local AliasesModule = ModulesFolder and ModulesFolder:FindFirstChild("Aliases")
+
+		if AliasesModule then
+			local AliasesSuccess, AliasesResult = pcall(function()
+				return require(AliasesModule)({
+					CommandData = CommandData,
+					Settings = SettingsStore,
+				})
+			end)
+
+			if AliasesSuccess then
+				Aliases = AliasesResult
+				RecordModule("Aliases")
+				CommandContext.Aliases = Aliases
+			else
+				SendOutput({
+					Type = "Error",
+					Sound = "CriticalError",
+					Text = "Failed to load Modules.Aliases:\n" .. tostring(AliasesResult)
+				})
+			end
+		end
+	end
+
+	-- Autocomplete: tab to accept on keyboard, tappable suggestion chips on touch/gamepad
+	-- (Modules.Autocomplete). Global like ExecuteCommand: the script is near the local limit.
+	Autocomplete = nil
+
+	do
+		local AutocompleteModule = ModulesFolder and ModulesFolder:FindFirstChild("Autocomplete")
+
+		if AutocompleteModule then
+			local AutocompleteSuccess, AutocompleteResult = pcall(function()
+				return require(AutocompleteModule)({
+					CommandPromptGUI = CommandPromptGUI,
+					MainFrame = MainFrame,
+					CommandFrame = CommandFrame,
+					FeedScrollingFrame = FeedScrollingFrame,
+					InputTextbox = InputTextbox,
+					Keybinds = Keybinds,
+					CommandData = CommandData,
+					Aliases = Aliases,
+					Players = Players,
+					UserInputService = UserInputService,
+				})
+			end)
+
+			if AutocompleteSuccess then
+				Autocomplete = AutocompleteResult
+				RecordModule("Autocomplete")
+			else
+				SendOutput({
+					Type = "Error",
+					Sound = "CriticalError",
+					Text = "Failed to load Modules.Autocomplete:\n" .. tostring(AutocompleteResult)
+				})
+			end
+		end
+
+		-- Autoexec: commands that turn themselves on at launch and on every spawn (Modules.Autoexec)
+		local AutoexecModule = ModulesFolder and ModulesFolder:FindFirstChild("Autoexec")
+
+		if AutoexecModule then
+			local AutoexecSuccess, AutoexecResult = pcall(function()
+				return require(AutoexecModule)({
+					CommandData = CommandData,
+					Settings = SettingsStore,
+					Player = Player,
+					SendOutput = SendOutput,
+					ExecuteCommand = function(...)
+						return ExecuteCommand(...)
+					end,
+				})
+			end)
+
+			if AutoexecSuccess then
+				Autoexec = AutoexecResult
+				RecordModule("Autoexec")
+			else
+				SendOutput({
+					Type = "Error",
+					Sound = "CriticalError",
+					Text = "Failed to load Modules.Autoexec:\n" .. tostring(AutoexecResult)
+				})
+			end
+		end
+
+		-- Settings window behaviour (toggle colours + the Autocomplete On/Off setting)
+		local SettingsUIModule = ModulesFolder and ModulesFolder:FindFirstChild("SettingsUI")
+
+		if SettingsUIModule then
+			local SettingsUISuccess, SettingsUIResult = pcall(function()
+				require(SettingsUIModule)({
+					SettingsFrame = SettingsFrame,
+					MainFrame = MainFrame,
+					FeedScrollingFrame = FeedScrollingFrame,
+					Settings = SettingsStore,
+					Hooks = {
+						SetOutputHook = function(Hook) OutputHook = Hook end,
+						SetPrintToOutput = function(Enabled) PrintToOutput = Enabled end,
+						SetAutoFocus = function(Enabled) AutoFocusPrompt = Enabled end,
+						
+						SetTextScale = function(Multiplier)
+							if SetTextScale then SetTextScale(Multiplier) end
+						end,
+					},
+					Autocomplete = Autocomplete,
+					Keybinds = Keybinds,
+					Autoexec = Autoexec,
+					ExecutionType = ExecutionType,
+				})
+			end)
+
+			if SettingsUISuccess then
+				RecordModule("SettingsUI")
+			else
+				SendOutput({
+					Type = "Error",
+					Sound = "CriticalError",
+					Text = "Failed to load Modules.SettingsUI:\n" .. tostring(SettingsUIResult)
+				})
+			end
+		end
+	end
+
+	do
+		local Helpers = {"Aliases", "Autocomplete", "Autoexec", "SettingsUI"}
+		local Missing = {}
+
+		for _, Name in ipairs(Helpers) do
+			if not table.find(ModuleStatus.Loaded, Name) then
+				table.insert(Missing, Name)
+			end
+		end
+
+		if #Missing == 0 then
+			SendOutput({
+				Type = "Success",
+				Text = "Helper modules loaded: " .. table.concat(Helpers, ", ") .. "."
+			})
+		else
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Helper modules not loaded: " .. table.concat(Missing, ", ") .. " (missing or failed, check the errors above)."
+			})
+		end
+	end
+
+	local function FindCommand(Parameters)
+
+		local CommandName = string.lower(Parameters.Command)
+
+		for Name, Data in pairs(CommandData) do
+
+			if string.lower(Name) == CommandName then
+				return Data, Name
+			end
+
+			for _, Alias in ipairs(Data.Alias or {}) do
+
+				if string.lower(Alias) == CommandName then
+					return Data, Name
+				end
+
+			end
+		end
+
+		return nil
+	end
+
+	local function ResolveArgument(Value, ArgType)
+
+		if ArgType == "String" then
+			return Value
+
+		elseif ArgType == "Number" then
+
+			local Number = tonumber(Value)
+
+			if not Number then
+				return nil, "Expected a number."
+			end
+
+			return Number
+
+		elseif ArgType == "Boolean" then
+
+			Value = string.lower(Value)
+
+			if Value == "true" then
+				return true
+
+			elseif Value == "false" then
+				return false
+			end
+
+			return nil, "Expected true or false."
+
+		elseif ArgType == "Player" then
+
+			local SearchValue = string.lower(Value)
+			local PlayersList = Players:GetPlayers()
+
+			if SearchValue == "?" then
+
+				local AvailablePlayers = {}
+
+				for _, OtherPlayer in ipairs(PlayersList) do
+					if OtherPlayer ~= Player then
+						table.insert(AvailablePlayers, OtherPlayer)
+					end
+				end
+
+				if #AvailablePlayers == 0 then
+					return nil, "No other players are available."
+				end
+
+				return AvailablePlayers[math.random(1, #AvailablePlayers)]
+
+			elseif SearchValue == "#" then
+
+
+				local Character = Player.Character
+
+				if not Character then
+					return nil, "Your character is unavailable."
+				end
+
+				local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+
+				if not HumanoidRootPart then
+					return nil, "Your character's HumanoidRootPart is unavailable."
+				end
+
+				local NearestPlayer = nil
+				local NearestDistance = math.huge
+
+				for _, OtherPlayer in ipairs(PlayersList) do
+
+					if OtherPlayer == Player then
+						continue
+					end
+
+					local OtherCharacter = OtherPlayer.Character
+
+					if not OtherCharacter then
+						continue
+					end
+
+					local OtherHumanoidRootPart = OtherCharacter:FindFirstChild("HumanoidRootPart")
+
+					if not OtherHumanoidRootPart then
+						continue
+					end
+
+					local Distance = (
+						HumanoidRootPart.Position - OtherHumanoidRootPart.Position
+					).Magnitude
+
+					if Distance < NearestDistance then
+						NearestPlayer = OtherPlayer
+						NearestDistance = Distance
+					end
+
+				end
+
+				if not NearestPlayer then
+					return nil, "No other available players found."
+				end
+
+				return NearestPlayer
+
+			else
+				for _, OtherPlayer in ipairs(PlayersList) do
+
+					if string.lower(OtherPlayer.Name) == SearchValue then
+						return OtherPlayer
+					end
+
+				end
+
+				local ExactMatches = {}
+
+				for _, OtherPlayer in ipairs(PlayersList) do
+
+					if string.lower(OtherPlayer.DisplayName) == SearchValue then
+						table.insert(ExactMatches, OtherPlayer)
+					end
+
+				end
+
+				if #ExactMatches == 1 then
+					return ExactMatches[1]
+				elseif #ExactMatches > 1 then
+					return nil, "Multiple players have the display name '" .. Value .. "'."
+				end
+
+				local Matches = {}
+
+				for _, OtherPlayer in ipairs(PlayersList) do
+
+					local Username = string.lower(OtherPlayer.Name)
+					local DisplayName = string.lower(OtherPlayer.DisplayName)
+
+					local UsernameMatch =
+						string.sub(Username, 1, #SearchValue) == SearchValue
+
+					local DisplayNameMatch =
+						string.sub(DisplayName, 1, #SearchValue) == SearchValue
+
+					if UsernameMatch or DisplayNameMatch then
+						table.insert(Matches, OtherPlayer)
+					end
+
+				end
+
+				if #Matches == 1 then
+					return Matches[1]
+				elseif #Matches > 1 then
+					return nil, "Multiple players match '" .. Value .. "'. Be more specific."
+				end
+
+				return nil, "Player '" .. Value .. "' not found."
+			end
+		end
+
+		return nil, "Unknown argument type: " .. tostring(ArgType)
+	end
+
+	-- Splits a typed line into the command and its arguments.
+	-- Words are separated by spaces. Wrap a value in double quotes to keep spaces inside it:
+	--   waypoint "My Base"        Name="My Base"        say "she said \"hi\""
+	-- Inside quotes, \" is a quote mark and \\ is a backslash.
+	--   Args      the values with the quotes taken off (what the command receives)
+	--   RawArgs   the same words exactly as typed (used to type the line again for Repeat / Loop)
+	--   Error     set when a quote is never closed
+	function ParseInput(Text)
+
+		local Parameters = {
+			Command = "",
+			Args = {},
+			RawArgs = {},
+		}
+
+		local Words = {}
+		local Value, Raw = nil, nil
+		local InQuote = false
+		local Index = 1
+		local Length = #Text
+
+		local function Finish()
+			if Raw ~= nil then
+				table.insert(Words, { Value = Value, Raw = Raw })
+				Value, Raw = nil, nil
+			end
+		end
+
+		while Index <= Length do
+
+			local Char = string.sub(Text, Index, Index)
+
+			if InQuote then
+
+				if Char == "\\" then
+					local Next = string.sub(Text, Index + 1, Index + 1)
+
+					if Next == "\"" or Next == "\\" then
+						Value ..= Next
+						Raw ..= Char .. Next
+						Index += 1
+					else
+						Value ..= Char
+						Raw ..= Char
+					end
+
+				elseif Char == "\"" then
+					InQuote = false
+					Raw ..= Char
+
+				else
+					Value ..= Char
+					Raw ..= Char
+				end
+
+			elseif Char == "\"" then
+				InQuote = true
+				Value = Value or ""
+				Raw = (Raw or "") .. Char
+
+			elseif string.match(Char, "%s") then
+				Finish()
+
+			else
+				Value = (Value or "") .. Char
+				Raw = (Raw or "") .. Char
+			end
+
+			Index += 1
+		end
+
+		if InQuote then
+			Parameters.Error = "Unclosed quote: add a closing \" to finish the value."
+		end
+
+		Finish()
+
+		if Words[1] then
+			Parameters.Command = Words[1].Value
+		end
+
+		for i = 2, #Words do
+			table.insert(Parameters.Args, Words[i].Value)
+			table.insert(Parameters.RawArgs, Words[i].Raw)
+		end
+
+		return Parameters
+	end
+
+	local function GetOverrides(CommandName)
+
+		local Overrides = {}
+
+		local Command = CommandData[CommandName]
+
+		if not Command then
+			return Overrides
+		end
+
+		for _, Name in ipairs(Command.Overrides or {}) do
+			table.insert(Overrides, Name)
+		end
+
+		for OtherName, OtherCommand in pairs(CommandData) do
+
+			for _, Name in ipairs(OtherCommand.Overrides or {}) do
+
+				if Name == CommandName then
+					table.insert(Overrides, OtherName)
+					break
+				end
+
+			end
+
+		end
+
+		return Overrides
+	end
+
+	-- Typing a line: EchoLine prints it into the feed once and RunLine runs it.
+	-- A line can chain commands:  ;  then   &&  only if the last one worked   ||  only if it failed
+	-- and can use aliases made with the alias command (Modules.Aliases).
+	-- These are globals like ParseInput: the script is near the local limit.
+	function EchoLine(Text)
+
+		Logs += 1
+
+		local LogReference = CommandFrame:Clone()
+		LogReference.Name = "Log" .. Logs
+		LogReference.LayoutOrder = Logs
+		LogReference.Visible = true
+		-- The echoed line is a plain history entry: no builder-mode dropdown row on it
+		local LogDropdowns = LogReference:FindFirstChild("DropdownsFrame")
+		if LogDropdowns then
+			LogDropdowns:Destroy()
+		end
+
+		-- ...and no autocomplete ghost text either
+		local LogGhost = LogReference:FindFirstChild("GhostLabel")
+		if LogGhost then
+			LogGhost:Destroy()
+		end
+
+		if Autocomplete then
+			Autocomplete.Record(Text)
+		end
+
+		LogReference.Parent = FeedScrollingFrame
+
+		CommandFrame.LayoutOrder = Logs + 2
+		StickToBottom = true
+		task.defer(ScrollToBottom)
+
+		local LogTextbox = LogReference:FindFirstChild("InputTextbox")
+
+		if LogTextbox then
+			LogTextbox.Visible = true
+			LogTextbox.Text = Text
+			LogTextbox.TextEditable = false
+			LogTextbox.ClearTextOnFocus = false
+		end
+
+	end
+
+	-- Runs exactly one command (no chaining, no aliases) and returns true when it ran and succeeded.
+	-- Auto = true is a quiet run used by Modules.Autoexec: no "last command",
+	-- success is not printed (it returns true instead) and failures are prefixed with [Autoexec].
+	-- NoRecord = true is used by Loop when it re-runs a line: it must not overwrite what "the last command" is.
+	function ExecuteSingle(Text, Auto, NoRecord)
+
+		Text = string.gsub(Text, "^%s+", "")
+		Text = string.gsub(Text, "%s+$", "")
+
+		if Text == "" then
+			return
+		end
+
+		local Parameters = ParseInput(Text)
+
+		if Parameters.Error then
+			SendOutput({
+				Type = "Error",
+				Text = Parameters.Error
+			})
+
+			return
+		end
+
+		local Command, CommandName = FindCommand(Parameters)
+
+		if not Command then
+			SendOutput({
+				Type = "Error",
+				Text = "Unknown command: " .. Parameters.Command
+			})
+
+			return
+		end
+
+		if not Auto and not NoRecord and CommandName ~= "RepeatCommand" and CommandName ~= "LoopCommand" then
+
+			LastCommandInfo.Command = CommandName
+			LastCommandInfo.ArgValues = {}
+
+			for _, Arg in ipairs(Parameters.RawArgs) do
+				table.insert(LastCommandInfo.ArgValues, Arg)
+			end
+
+		end
+
+		if #Parameters.Args ~= #Command.Args then
+			SendOutput({
+				Type = "Error",
+				Text = "Expected " .. #Command.Args ..
+					" argument(s), got " .. #Parameters.Args .. "."
+			})
+
+			for _, ArgInfo in ipairs(Command.Args) do
+				SendOutput({
+					Type = "Error",
+					Text = ArgInfo.Name .. " - Type: " .. ArgInfo.Type
+				})
+			end
+
+			return
+		end
+
+		local ResolvedArgs = {}
+		local AssignedArgs = {}
+		local DynamicArgs = {}
+
+		for _, InputArg in ipairs(Parameters.Args) do
+			local ArgName, Value = string.match(InputArg, "^([^=]+)=(.*)$")
+			local SelectedIndex
+
+			if ArgName then
+				for i, ArgInfo in ipairs(Command.Args) do
+					local Name = ArgInfo.Name
+					if Name == ArgName then
+						SelectedIndex = i
+						break
+					end
+				end
+
+				if not SelectedIndex then
+					SendOutput({
+						Type = "Error",
+						Text = "Unknown argument: " .. ArgName
+					})
+					return
+				end
+
+				if AssignedArgs[SelectedIndex] then
+					SendOutput({
+						Type = "Error",
+						Text = "Duplicate argument: " .. ArgName
+					})
+					return
+				end
+
+			else
+				Value = InputArg
+
+				for i = 1, #Command.Args do
+					if not AssignedArgs[i] then
+						SelectedIndex = i
+						break
+					end
+				end
+			end
+
+			if not SelectedIndex then
+				SendOutput({
+					Type = "Error",
+					Text = "Too many arguments."
+				})
+				return
+			end
+
+			local ArgInfo = Command.Args[SelectedIndex]
+
+			local ResolvedValue, ErrorMessage =
+				ResolveArgument(Value, ArgInfo.Type)
+
+			if ResolvedValue == nil then
+				SendOutput({
+					Type = "Error",
+					Text = ArgInfo.Name .. ": "
+						.. (ErrorMessage or "Invalid argument.")
+				})
+				return
+			end
+
+			ResolvedArgs[SelectedIndex] = ResolvedValue
+			AssignedArgs[SelectedIndex] = true
+
+			-- A Player argument typed as # means "whoever is nearest", so commands that track a player keep re-checking
+			-- (works for positional, OtherPlayer=# and Autoexec runs alike)
+			if ArgInfo.Type == "Player" and string.match(Value, "^%s*#%s*$") then
+				DynamicArgs[SelectedIndex] = true
+			end
+		end
+
+		for i, ArgInfo in ipairs(Command.Args) do
+			if not AssignedArgs[i] then
+				SendOutput({
+					Type = "Error",
+					Text = "Missing argument: " .. ArgInfo.Name.." - Type: "..ArgInfo.Type
+				})
+				return
+			end
+		end
+
+		if next(DynamicArgs) ~= nil then
+			ResolvedArgs.Dynamic = DynamicArgs
+		end
+
+		local ShouldEnable = false
+
+		for i, ArgInfo in ipairs(Command.Args) do
+			if ArgInfo.Name == "Toggle" then
+				ShouldEnable = ResolvedArgs[i] == true
+				break
+			end
+		end
+
+		if ShouldEnable then
+
+			local Overrides = GetOverrides(CommandName)
+
+			for _, OverrideName in ipairs(Overrides) do
+
+				local OverrideCommand = CommandData[OverrideName]
+				local StoredValues = OverrideCommand.Data.StoredValues
+
+				local HasConnection = false
+
+				for _, Value in pairs(StoredValues) do
+					if typeof(Value) == "RBXScriptConnection" then
+						HasConnection = true
+						break
+					end
+				end
+
+				local Active = StoredValues.Active
+				if Active then
+					HasConnection = true
+				end
+
+				if not HasConnection then
+					continue
+				end
+
+				local Success, ErrorMessage = pcall(function()
+					OverrideCommand.Data.Disconnect(StoredValues)
+				end)
+
+				if not Success then
+					SendOutput({
+						Type = "Error",
+						Sound = "CriticalError",
+						Text = string.format(
+							"[%s] Failed to disable override:\n%s",
+							OverrideName,
+							tostring(ErrorMessage)
+						)
+					})
+					continue
+				end
+
+				table.clear(StoredValues)
+
+				SendOutput({
+					Type = "Error",
+					Sound = "NotificationSound",
+					Text = OverrideName .. " was disabled because " .. CommandName .. " overrides it."
+				})
+
+			end
+
+		end
+
+
+		local Success, Result = pcall(function()
+			return Command.Callback(ResolvedArgs)
+		end)
+
+		if not Success then
+			local ErrorMessage = string.format(
+				"[%s] Execution error:\n%s",
+				CommandName,
+				tostring(Result)
+			)
+
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = ErrorMessage
+			})
+
+			SendOutput({
+				Text = "You should totally tell the developer about this one.",
+				Type = Color3.fromRGB(255, 226, 3)
+			})
+
+			return
+		end
+
+		if Result == nil then
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = CommandName .. " has no return."
+			})
+			SendOutput({
+				Text = "You should totally tell the developer about this one.",
+				Type = Color3.fromRGB(255, 226, 3)
+			})
+			return
+		end
+
+		if Auto then
+			if Result.Result == "Success" then
+				return true
+			end
+
+			if Result.Message then
+				Result.Message = "[Autoexec] " .. tostring(Result.Message)
+			end
+		end
+
+		if Result.Message then
+			if Result.Result == "Success" then
+				SendOutput({
+					Type = "Success",
+					Text = Result.Message
+				})
+			else
+				SendOutput({
+					Type = "Error",
+					Sound = Result.Critical and "CriticalError" or nil,
+					Text = Result.Message
+				})
+			end
+		end
+
+		return Result.Result == "Success"
+
+	end
+
+	local function IsLoopOrRepeat(SegmentText)
+
+		local Parameters = ParseInput(SegmentText)
+
+		if Parameters.Error then
+			return false
+		end
+
+		local _, CommandName = FindCommand(Parameters)
+
+		return CommandName == "RepeatCommand" or CommandName == "LoopCommand"
+
+	end
+
+	-- Remembers the whole typed line (without any loop/repeat parts) so Loop can run several chained commands at once
+	local function RecordLine(Segments)
+
+		local Kept = {}
+
+		for _, Segment in ipairs(Segments) do
+
+			if not IsLoopOrRepeat(Segment.Text) then
+
+				if #Kept > 0 then
+					table.insert(Kept, " " .. (Segment.Op or ";") .. " ")
+				end
+
+				table.insert(Kept, Segment.Text)
+
+			end
+
+		end
+
+		if #Kept > 0 then
+			LastCommandInfo.Line = table.concat(Kept)
+		end
+
+	end
+
+	-- One part of a chained line: an alias is expanded and run as its own line, anything else runs as a command
+	function RunSegment(Text, Depth, NoRecord)
+
+		local Parameters = ParseInput(Text)
+
+		if Aliases and not Parameters.Error then
+			local Body, Reason = Aliases.Expand(Parameters.Command, Parameters.RawArgs)
+
+			if Body then
+				return RunLine(Body, Depth + 1, NoRecord)
+			elseif Reason then
+				SendOutput({
+					Type = "Error",
+					Text = Reason
+				})
+
+				return false
+			end
+		end
+
+		return ExecuteSingle(Text, false)
+
+	end
+
+	function RunLine(Text, Depth, NoRecord)
+
+		if Depth > 8 then
+			SendOutput({
+				Type = "Error",
+				Text = "Aliases are nested too deep (an alias probably calls itself)."
+			})
+
+			return false
+		end
+
+		if not Aliases then
+
+			if not NoRecord then
+				RecordLine({ { Text = Text } })
+			end
+
+			return ExecuteSingle(Text, false, NoRecord)
+
+		end
+
+		local Segments, Reason = Aliases.Split(Text)
+
+		if not Segments then
+			SendOutput({
+				Type = "Error",
+				Text = Reason
+			})
+
+			return false
+		end
+
+		if Depth == 0 and not NoRecord then
+			RecordLine(Segments)
+		end
+
+		local Ok = true
+
+		for _, Segment in ipairs(Segments) do
+
+			-- Skipped parts leave the result as it was, like a shell: false && a || b runs b
+			if Segment.Op == "&&" and not Ok then
+				continue
+			elseif Segment.Op == "||" and Ok then
+				continue
+			end
+
+			Ok = RunSegment(Segment.Text, Depth, NoRecord) == true
+
+		end
+
+		return Ok
+
+	end
+
+	-- What the prompt, the mobile buttons and other commands call.
+	-- Auto = true is the quiet single-command run used by Modules.Autoexec (see ExecuteSingle).
+	function ExecuteCommand(Text, Auto, NoRecord)
+
+		Text = string.gsub(Text, "^%s+", "")
+		Text = string.gsub(Text, "%s+$", "")
+
+		if Text == "" then
+			return
+		end
+
+		SoundPlayer.Run += 1
+
+		if Auto then
+			return ExecuteSingle(Text, true)
+		end
+
+		EchoLine(Text)
+
+		-- Loop and Repeat runs (NoRecord) stay silent so a loop doesn't beep on every tick. Only this thread is quiet,
+		-- so the loop command's own message (and anything you type meanwhile) still makes its sound.
+		if NoRecord then
+			local Thread = coroutine.running()
+
+			SoundPlayer.Quiet[Thread] = (SoundPlayer.Quiet[Thread] or 0) + 1
+
+			local Ok, RunResult = pcall(RunLine, Text, 0, NoRecord)
+
+			SoundPlayer.Quiet[Thread] -= 1
+
+			if SoundPlayer.Quiet[Thread] <= 0 then
+				SoundPlayer.Quiet[Thread] = nil
+			end
+
+			if not Ok then
+				error(RunResult, 0)
+			end
+
+			return RunResult
+		end
+
+		return RunLine(Text, 0, NoRecord)
+
+	end
+
+	-- Window dragging + resizing live in Modules.WindowManager
+	do
+		local WindowSuccess, WindowResult = pcall(function()
+			return require(CommandPromptGUI:WaitForChild("Modules"):WaitForChild("WindowManager"))({
+				CommandPromptGUI = CommandPromptGUI,
+				MainFrame = MainFrame,
+				DragHandle = DragHandle,
+				ResizeHandles = {
+					Top = Top,
+					Bottom = Bottom,
+					Left = Left,
+					Right = Right,
+					TopLeft = TopLeft,
+					TopRight = TopRight,
+					BottomLeft = BottomLeft,
+					BottomRight = BottomRight,
+				},
+				DropdownsFrame = DropdownsFrame,
+				UserInputService = UserInputService,
+				RunService = RunService,
+				TweenService = TweenService,
+				BlockCameraInput = BlockCameraInput,
+				UnblockCameraInput = UnblockCameraInput,
+				CanDrag = function()
+					return CanDrag
+				end,
+				IsAnimating = function()
+					return ActiveTween ~= nil or Closing
+				end,
+				MinWidth = MinWidth,
+				MinHeight = MinHeight,
+				OnResizeEnd = function()
+					WindowSize = MainFrame.Size
+				end,
+			})
+		end)
+
+		if WindowSuccess then
+			RecordModule("WindowManager")
+		else
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Failed to load Modules.WindowManager:\n" .. tostring(WindowResult)
+			})
+		end
+	end
+
+	do
+		local NotLoaded = {}
+
+		for _, Name in ipairs(ModuleStatus.Expected) do
+			if not table.find(ModuleStatus.Loaded, Name) then
+				table.insert(NotLoaded, Name)
+			end
+		end
+
+		local CommandCount = 0
+
+		for _ in pairs(CommandData) do
+			CommandCount += 1
+		end
+
+		local SettingsMode = "kept in memory for this session only"
+
+		if table.find(NotLoaded, "Settings") then
+			SettingsMode = "not saved (defaults in use)"
+		elseif ExecutionType == "Executor" then
+			local FolderOk, FolderExists = pcall(function()
+				return isfolder("CommandPrompt/Settings")
+			end)
+
+			if FolderOk and FolderExists == true then
+				SettingsMode = "saved to CommandPrompt/Settings"
+			else
+				SettingsMode = "not saved (settings folder unavailable)"
+			end
+		end
+
+		local Summary = (#ModuleStatus.Expected - #NotLoaded) .. " of " .. #ModuleStatus.Expected
+			.. " modules and " .. CommandCount .. " commands loaded. Settings are " .. SettingsMode .. "."
+
+		local Problems = {}
+
+		if #NotLoaded > 0 then
+			table.insert(Problems, "modules not loaded: " .. table.concat(NotLoaded, ", "))
+		end
+
+		if #ModuleStatus.FailedCommands > 0 then
+			table.insert(Problems, "commands not loaded: " .. table.concat(ModuleStatus.FailedCommands, ", "))
+		end
+
+		if CommandCount == 0 then
+			table.insert(Problems, "no commands are available")
+		end
+
+		if #Problems == 0 then
+			SendOutput({
+				Type = "Success",
+				Sound = "StartupSound",
+				Text = "Startup complete: " .. Summary
+			})
+		else
+			SendOutput({
+				Type = "Error",
+				Sound = "CriticalError",
+				Text = "Startup finished with problems (" .. table.concat(Problems, "; ") .. "). " .. Summary
+			})
+		end
+	end
+
+	SoundPlayer.Ready = true
+
+	SendOutput({Text = "CommandPrompt Version: "..CVersion})
+	SendOutput({Text = "GameName: "..GameName})
+	SendOutput({Text = "PlaceId: "..placeId})
+	SendOutput({Text = "Executor: "..CExecutor})
+	SendOutput({Text = "Platform: "..Platform})
+
+	if (tonumber(LatestVersion) or 0) > tonumber(CVersion) then
+		SendOutput({
+			Type = "Error",
+			Sound = "NotificationSound",
+			Text = "You are using an older version of CommandPrompt.\nIf this is your own modified version, delete this check."
+		})
+
+		SendOutput({
+			Type = "Error",
+			Sound = "NotificationSound",
+			Text = "Latest version: "..LatestVersion
+		})
+
+		SendOutput({
+			Type = "Error",
+			Sound = "NotificationSound",
+			Text = "Current version: "..CVersion
+		})
+
+		SendOutput({
+			Type = "Error",
+			Sound = "NotificationSound",
+			Text = "You can use the update command to restart CommandPrompt to the latest version."
+		})
+	end
+
+	if ExecutionType == "Executor" then
+
+		if SettingsStore.Get("BuilderMode", false) == true then
+			ToggleDropdownMode()
+		end
+
+	end
+
+	InputTextbox.TextEditable = true
+
+	-- Autoexec at launch (waits for your character; the spawn run is in the handler below)
+	if Autoexec then
+		task.spawn(Autoexec.Run, "launch")
+	end
+
+	Player.CharacterAdded:Connect(function()
+
+		for CommandName, Command in pairs(CommandData) do
+			local Data = Command.Data
+			local StoredValues = Data.StoredValues
+
+			if Command.CleanupOnDeath then
+				if Data.Disconnect then
+					local Success, ErrorMessage = pcall(function()
+						Data.Disconnect(StoredValues)
+					end)
+
+					if not Success then
+						SendOutput({
+							Type = "Error",
+							Sound = "CriticalError",
+							Text = string.format(
+								"[%s] Failed to disable command on death:\n%s",
+								CommandName,
+								tostring(ErrorMessage)
+							)
+						})
+						continue
+					end
+
+					table.clear(StoredValues)
+				end
+
+				StoredValues.Active = false
+			end
+		end
+
+		-- Autoexec on every spawn/reset, after the cleanup above so the picked commands come back on
+		if Autoexec then
+			task.spawn(Autoexec.Run, "spawn")
+		end
+	end)
+
+
