@@ -2,7 +2,7 @@
 local G2L = {};
 
 -- StarterGui.PowerShell
-G2L["1"] = Instance.new("ScreenGui", game:WaitForChild("CoreGui")));
+G2L["1"] = Instance.new("ScreenGui", game:WaitForChild("CoreGui"));
 G2L["1"]["IgnoreGuiInset"] = true;
 G2L["1"]["ScreenInsets"] = Enum.ScreenInsets.None;
 G2L["1"]["Name"] = [[PowerShell]];
@@ -2319,7 +2319,7 @@ G2L["dd"] = Instance.new("UICorner", G2L["dc"]);
 -- StarterGui.PowerShell.ProgressFrame.UISizeConstraint
 G2L["de"] = Instance.new("UISizeConstraint", G2L["dc"]);
 G2L["de"]["MinSize"] = Vector2.new(380, 0);
-G2L["de"]["MaxSize"] = Vector2.new(900, inf);
+G2L["de"]["MaxSize"] = Vector2.new(900, math.huge);
 
 
 -- StarterGui.PowerShell.ProgressFrame.UIPadding
