@@ -1,8 +1,17 @@
+--[=[
+ d888b  db    db d888888b      .d888b.      db      db    db  .d8b.  
+88' Y8b 88    88   `88'        VP  `8D      88      88    88 d8' `8b 
+88      88    88    88            odD'      88      88    88 88ooo88 
+88  ooo 88    88    88          .88'        88      88    88 88~~~88 
+88. ~8~ 88b  d88   .88.        j88.         88booo. 88b  d88 88   88    @uniquadev
+ Y888P  ~Y8888P' Y888888P      888888D      Y88888P ~Y8888P' YP   YP  CONVERTER 
+]=]
+
 -- Instances: 219 | Scripts: 0 | Modules: 0 | Tags: 0
 local G2L = {};
 
 -- StarterGui.PowerShell
-G2L["1"] = Instance.new("ScreenGui", game:WaitForChild("CoreGui"));
+G2L["1"] = Instance.new("ScreenGui", game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui"));
 G2L["1"]["IgnoreGuiInset"] = true;
 G2L["1"]["ScreenInsets"] = Enum.ScreenInsets.None;
 G2L["1"]["Name"] = [[PowerShell]];
@@ -2247,7 +2256,6 @@ G2L["d5"]["ApplyStrokeMode"] = Enum.ApplyStrokeMode.Border;
 G2L["d5"]["Name"] = [[WindowStroke]];
 
 
-
 -- StarterGui.PowerShell.Sounds
 G2L["d6"] = Instance.new("Folder", G2L["1"]);
 G2L["d6"]["Name"] = [[Sounds]];
@@ -2255,42 +2263,48 @@ G2L["d6"]["Name"] = [[Sounds]];
 
 -- StarterGui.PowerShell.Sounds.ErrorSound
 G2L["d7"] = Instance.new("Sound", G2L["d6"]);
-G2L["d7"]["SoundId"] = [[rbxassetid://112503411915717]];
 G2L["d7"]["Volume"] = 0.2;
 G2L["d7"]["RollOffMode"] = Enum.RollOffMode.InverseTapered;
 G2L["d7"]["Name"] = [[ErrorSound]];
+-- [ERROR] cannot convert AudioContent, please report to "https://github.com/uniquadev/GuiToLuaConverter/issues"
+G2L["d7"]["SoundId"] = [[rbxassetid://112503411915717]];
 
 
 -- StarterGui.PowerShell.Sounds.SuccessSound
 G2L["d8"] = Instance.new("Sound", G2L["d6"]);
-G2L["d8"]["SoundId"] = [[rbxassetid://8458409341]];
 G2L["d8"]["Volume"] = 0.15;
 G2L["d8"]["RollOffMode"] = Enum.RollOffMode.InverseTapered;
 G2L["d8"]["Name"] = [[SuccessSound]];
+-- [ERROR] cannot convert AudioContent, please report to "https://github.com/uniquadev/GuiToLuaConverter/issues"
+G2L["d8"]["SoundId"] = [[rbxassetid://8458409341]];
 
 
 -- StarterGui.PowerShell.Sounds.CriticalError
 G2L["d9"] = Instance.new("Sound", G2L["d6"]);
-G2L["d9"]["SoundId"] = [[rbxassetid://8458408918]];
 G2L["d9"]["Volume"] = 1;
 G2L["d9"]["RollOffMode"] = Enum.RollOffMode.InverseTapered;
 G2L["d9"]["Name"] = [[CriticalError]];
+-- [ERROR] cannot convert AudioContent, please report to "https://github.com/uniquadev/GuiToLuaConverter/issues"
+G2L["d9"]["SoundId"] = [[rbxassetid://8458408918]];
 
 
 -- StarterGui.PowerShell.Sounds.StartupSound
 G2L["da"] = Instance.new("Sound", G2L["d6"]);
-G2L["da"]["SoundId"] = [[rbxassetid://8503531171]];
 G2L["da"]["Volume"] = 1;
 G2L["da"]["RollOffMode"] = Enum.RollOffMode.InverseTapered;
 G2L["da"]["Name"] = [[StartupSound]];
+-- [ERROR] cannot convert AudioContent, please report to "https://github.com/uniquadev/GuiToLuaConverter/issues"
+G2L["da"]["SoundId"] = [[rbxassetid://8503531171]];
 
 
 -- StarterGui.PowerShell.Sounds.NotificationSound
 G2L["db"] = Instance.new("Sound", G2L["d6"]);
-G2L["db"]["SoundId"] = [[rbxassetid://8503529653]];
 G2L["db"]["Volume"] = 0.1;
 G2L["db"]["RollOffMode"] = Enum.RollOffMode.InverseTapered;
 G2L["db"]["Name"] = [[NotificationSound]];
+-- [ERROR] cannot convert AudioContent, please report to "https://github.com/uniquadev/GuiToLuaConverter/issues"
+G2L["db"]["SoundId"] = [[rbxassetid://8503529653]];
+
 
 
 return G2L["1"], require;
