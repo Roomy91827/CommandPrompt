@@ -1,0 +1,131 @@
+-- Tests.Aliases
+-- The alias commands (AddAlias, RemoveAlias, ListAliases), chaining with ; && ||, and the Wait command.
+-- Only aliases named zz* are touched, so any aliases you saved yourself are left alone.
+
+return function(Ctx, T, E)
+	local Aliases = Ctx.Aliases
+	local TestAliases = { "zztest", "zztest2", "zzloop", "zzchain" }
+
+	local function Values(Name)
+		return Ctx.CommandData[Name].Data.StoredValues
+	end
+
+	local function Expect(Out, Kind, Text, Note)
+		T.eq(Out.Last.Kind, Kind, string.format("%s (%q)", Note, Out.Last.Text))
+		T.has(Out.Last.Text, Text, Note)
+	end
+
+	local function Tidy()
+		if Aliases then
+			for _, Name in ipairs(TestAliases) do
+				Aliases.Remove(Name)
+			end
+		end
+	end
+
+	T.suite("Aliases and chaining", function()
+		T.cover("AddAlias", "RemoveAlias", "ListAliases", "Wait")
+
+		T.test("alias: save, list, run, remove", function()
+			E.OnReset(Tidy)
+			T.ok(Aliases, "Modules.Aliases is loaded")
+
+			Expect(E.Run('alias zztest "fullbright true"'), "Success", "Saved alias 'zztest'.", "save")
+			T.eq(Aliases.Get("zztest"), "fullbright true", "stored body")
+			T.has(E.Run("aliases").All, "zztest = fullbright true", "listed")
+
+			Expect(E.Run("zztest"), "Success", "Fullbright enabled", "running the alias runs its commands")
+			T.ok(Values("Fullbright").Active, "the alias's command took effect")
+			E.Run("fullbright false")
+
+			Expect(E.Run("unalias zztest"), "Success", "Deleted alias 'zztest'.", "remove")
+			Expect(E.Run("unalias zztest"), "Error", "doesn't exist", "remove again")
+			Expect(E.Run("zztest"), "Error", "Unknown command: zztest", "a removed alias is gone")
+		end)
+
+		T.test("alias: placeholders take values, and the count is checked", function()
+			E.OnReset(Tidy)
+
+			Expect(E.Run('alias zztest2 "speed $1 true"'), "Success", "Saved alias 'zztest2'.", "save")
+			Expect(E.Run("zztest2 55"), "Success", "Walkspeed set to 55", "one value")
+			E.Frames(3)
+			T.eq(E.Humanoid().WalkSpeed, 55, "the value reached the command")
+
+			Expect(E.Run("zztest2"), "Error", "needs 1 value(s), got 0", "too few values")
+			Expect(E.Run("zztest2 1 2"), "Error", "takes 1 value(s), got 2", "too many values")
+		end)
+
+		T.test("alias: names and bodies are validated", function()
+			E.OnReset(Tidy)
+
+			Expect(E.Run('alias fly "help"'), "Error", "'fly' is already a command", "reusing a command name")
+			Expect(E.Run('alias bad!name "help"'), "Error", "Alias names are 1-32 letters", "bad characters")
+			Expect(E.Run('alias zztest ""'), "Error", "", "empty body")
+			T.no(Aliases.Get("zztest"), "nothing was saved")
+		end)
+
+		T.test("alias: an alias that calls itself stops instead of looping forever", function()
+			E.OnReset(Tidy)
+			Expect(E.Run('alias zzloop "zzloop"'), "Success", "Saved alias", "save")
+			T.has(E.Run("zzloop").All, "Aliases are nested too deep", "recursion is cut off")
+		end)
+
+		T.test("alias: operators inside quotes are saved as text, then run as a chain", function()
+			E.OnReset(Tidy)
+
+			Expect(E.Run('alias zzchain "fullbright true ; fullbright false"'), "Success", "Saved alias 'zzchain'.", "save")
+			T.eq(Aliases.Get("zzchain"), "fullbright true ; fullbright false", "the whole body was kept")
+
+			local Out = E.Run("zzchain")
+			T.has(Out.All, "Fullbright enabled")
+			T.has(Out.All, "Fullbright disabled")
+		end)
+
+		T.test("chaining: ; runs every part", function()
+			local Out = E.Run("fullbright true ; fullbright false")
+			T.has(Out.All, "Fullbright enabled")
+			T.has(Out.All, "Fullbright disabled")
+			T.no(Values("Fullbright").Active, "ended switched off")
+		end)
+
+		T.test("chaining: && stops after a failure, || runs after one", function()
+			local Out = E.Run("fov abc true && fullbright true")
+			T.has(Out.All, "Expected a number")
+			T.lacks(Out.All, "Fullbright enabled", "the part after && was skipped")
+			T.no(Values("Fullbright").Active, "and did not run")
+
+			Out = E.Run("fov abc true || fullbright true")
+			T.has(Out.All, "Fullbright enabled", "the part after || ran")
+			E.Run("fullbright false")
+
+			Out = E.Run("fullbright true && fullbright false")
+			T.has(Out.All, "Fullbright disabled", "&& continues after a success")
+
+			Out = E.Run("fov abc true && help || fullbright true")
+			T.lacks(Out.All, "Available commands", "a skipped part keeps the earlier result")
+			T.has(Out.All, "Fullbright enabled", "so || still runs")
+		end)
+
+		T.test("chaining: a dangling operator is reported and nothing runs", function()
+			Expect(E.Run("fullbright true &&"), "Error", "Nothing to run after '&&'", "trailing &&")
+			Expect(E.Run("&& fullbright true"), "Error", "Nothing to run before '&&'", "leading &&")
+			T.no(Values("Fullbright").Active, "neither line ran anything")
+		end)
+
+		T.test("Wait: pauses without printing, and checks its range", function()
+			local Started = os.clock()
+			local Out = E.Run("wait 0.4")
+
+			T.ok(os.clock() - Started >= 0.35, "it waited")
+			T.eq(#Out, 0, "a wait prints nothing")
+			Expect(E.Run("wait -1"), "Error", "Seconds must be between 0 and 300", "negative")
+			Expect(E.Run("wait 301"), "Error", "Seconds must be between 0 and 300", "too long")
+
+			Started = os.clock()
+			local Chain = E.Run("fullbright true ; wait 0.4 ; fullbright false")
+			T.ok(os.clock() - Started >= 0.35, "the wait sits between the commands")
+			T.has(Chain.All, "Fullbright enabled")
+			T.has(Chain.All, "Fullbright disabled")
+		end)
+	end)
+end
